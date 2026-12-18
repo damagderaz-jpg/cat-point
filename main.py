@@ -1,4 +1,4 @@
-import os
+ import os
 import sqlite3
 import random
 import logging
@@ -23,7 +23,7 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO
 )
-log = logging.getLogger(__name__)
+log = logging.getLogger(name)
 
 
 def db():
@@ -104,6 +104,34 @@ def db():
             PRIMARY KEY(chat_id, user_id)
         )
     """)
+    # Expansion pack: pets, progression, collectible cards, rooms and community cups.
+    conn.execute("""CREATE TABLE IF NOT EXISTS player_progress (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        xp INTEGER NOT NULL DEFAULT 0, season_xp INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(chat_id,user_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS pets (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        pet_name TEXT NOT NULL DEFAULT 'CAT', pet_type TEXT NOT NULL DEFAULT '🐱 گربه کلاسیک',
+        pet_xp INTEGER NOT NULL DEFAULT 0, fed_date TEXT,
+
+[18.12.26 | 22:55:54] PRIMARY KEY(chat_id,user_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS cards (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, card_id TEXT NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(chat_id,user_id,card_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS cardpack_claims (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, claim_date TEXT NOT NULL,
+        PRIMARY KEY(chat_id,user_id,claim_date))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS room_settings (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        theme TEXT NOT NULL DEFAULT 'neon',
+        PRIMARY KEY(chat_id,user_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS hunt_claims (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, claim_date TEXT NOT NULL,
+        PRIMARY KEY(chat_id,user_id,claim_date))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS cup_entries (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, joined_at TEXT NOT NULL,
+        PRIMARY KEY(chat_id,user_id))""")
     conn.commit()
     return conn
 
@@ -128,12 +156,29 @@ def get_points(chat_id, user_id):
         return row[0] if row else 0
 
 
+def add_xp(chat_id, user_id, amount):
+    if amount <= 0:
+        return
+    with db() as conn:
+        conn.execute("INSERT INTO player_progress(chat_id,user_id,xp,season_xp) VALUES(?,?,?,?) "
+                     "ON CONFLICT(chat_id,user_id) DO UPDATE SET xp=xp+excluded.xp, season_xp=season_xp+excluded.season_xp",
+                     (chat_id, user_id, amount, amount))
+
+
+def get_xp(chat_id, user_id):
+    with db() as conn:
+        row = conn.execute("SELECT xp,season_xp FROM player_progress WHERE chat_id=? AND user_id=?", (chat_id,user_id)).fetchone()
+    return row if row else (0,0)
+
+
 def change_points(chat_id, user_id, amount):
     with db() as conn:
         conn.execute(
             "UPDATE players SET points=points+? WHERE chat_id=? AND user_id=?",
             (amount, chat_id, user_id)
         )
+    if amount > 0:
+        add_xp(chat_id, user_id, min(25, max(1, amount // 5)))
 
 
 def main_menu():
@@ -155,11 +200,12 @@ def main_menu():
         [InlineKeyboardButton("🎁 گیفت‌ها", callback_data="gifts_help"),
          InlineKeyboardButton("🎯 مأموریت‌ها", callback_data="missions_help")],
         [InlineKeyboardButton("🏆 لیگ من", callback_data="league_help"),
-         InlineKeyboardButton("⚔️ تیم‌ها", callback_data="teams_help")]
+         InlineKeyboardButton("⚔️ تیم‌ها", callback_data="teams_help")],
+        [InlineKeyboardButton("🐈 پت من", callback_data="pet_help"),
+         InlineKeyboardButton("🃏 کارت‌ها", callback_data="cards_help")]
     ])
 
-
-SHOP_ITEMS = {
+[18.12.26 | 22:55:54] SHOP_ITEMS = {
     "bronze": ("🏅 نشان برنزی", 100, "badge"),
     "vip": ("👑 نشان VIP", 500, "badge"),
     "cat": ("🐱 آواتار گربه", 300, "avatar"),
@@ -200,7 +246,7 @@ def inventory_text(chat_id, user_id):
     lines = ["🎒 آیتم‌های تو:"]
     for item_id, qty in rows:
         name = SHOP_ITEMS.get(item_id, (item_id, 0, ""))[0]
-        lines.append(f"• {name} × {qty}  (`{item_id}`)")
+        lines.append(f"• {name} × {qty}  ({item_id})")
     if setting and setting[0]:
         title_name = SHOP_ITEMS.get(setting[0], (setting[0], 0, ""))[0]
         lines.append(f"\n✨ عنوان فعال: {title_name}")
@@ -253,7 +299,8 @@ def duel_roll_keyboard(game_id):
     ]])
 
 def duel_quiz_keyboard(game_id):
-    return InlineKeyboardMarkup([
+
+[18.12.26 | 22:55:55] return InlineKeyboardMarkup([
         [InlineKeyboardButton("🌍 زمین", callback_data=f"dq_answer_{game_id}_0"),
          InlineKeyboardButton("🪐 مشتری", callback_data=f"dq_answer_{game_id}_1"),
          InlineKeyboardButton("🌙 ماه", callback_data=f"dq_answer_{game_id}_2")]
@@ -338,13 +385,17 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/gifts — راهنمای گیفت‌ها\n/giftbox — جعبه شانسی رایگان\n/equipgift gift_rose — نشان پروفایل\n"
         "/unequipgift — برداشتن نشان\n/missions — مأموریت‌ها\n/missionclaim — جایزه مأموریت\n"
         "/league — لیگ من\n/room — اتاق بازیکن\n/team — تیم‌ها\n/teamjoin نام — عضویت در تیم\n"
-        "/teamleave — خروج از تیم\n/teamtop — رتبه‌بندی تیم‌ها\n\n"
+        "/teamleave — خروج از تیم\n/teamtop — رتبه‌بندی تیم‌ها\n"
+        "/pet — پت اختصاصی | /petname اسم | /petfeed غذا دادن\n"
+        "/xp — سطح و تجربه | /achievements — دستاوردها\n"
+        "/cardpack — بسته کارت رایگان | /cards — آلبوم | /museum — موزه\n"
+        "/roomset theme — تغییر تم اتاق | /hunt — گنج‌یابی روزانه\n"
+        "/catpass — گذرنامه فصل رایگان | /cup — ثبت‌نام و جدول رقابت\n\n"
         "برای انتقال: روی پیام طرف ریپلای کن و بنویس /pay 20\n"
         "پوینت‌ها فقط امتیاز مجازی و سرگرمی هستند."
     )
 
-
-async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
+[18.12.26 | 22:55:55] async def balance(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     user = update.effective_user
     ensure_player(chat.id, user)
@@ -440,13 +491,15 @@ async def daily(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (chat_id, user.id)
         ).fetchone()
         if row and row[0] == today:
-            await update.message.reply_text("🎁 جایزه امروزت را قبلاً گرفتی؛ فردا دوباره بیا!")
+
+[18.12.26 | 22:55:55] await update.message.reply_text("🎁 جایزه امروزت را قبلاً گرفتی؛ فردا دوباره بیا!")
             return
         conn.execute(
             "UPDATE players SET points=points+50, last_daily=? WHERE chat_id=? AND user_id=?",
             (today, chat_id, user.id)
         )
-    await update.message.reply_text("🎁 جایزه روزانه‌ات: ۵۰ پوینت! 💰")
+    add_xp(chat_id,user.id,10)
+    await update.message.reply_text("🎁 جایزه روزانه‌ات: ۵۰ پوینت و ۱۰ XP! 💰")
 
 
 async def shop_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -469,9 +522,16 @@ async def profile_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ).fetchone()
     title = SHOP_ITEMS.get(row[0], ("", 0, ""))[0] if row and row[0] else "بدون عنوان"
     gift = SHOP_ITEMS.get(row[1], ("", 0, ""))[0] if row and len(row)>1 and row[1] else "بدون نشان"
+    xp,season=get_xp(chat_id,user.id)
+    with db() as conn:
+        pet=conn.execute("SELECT pet_name,pet_type,pet_xp FROM pets WHERE chat_id=? AND user_id=?",(chat_id,user.id)).fetchone()
+        card_count=conn.execute("SELECT COALESCE(SUM(quantity),0) FROM cards WHERE chat_id=? AND user_id=?",(chat_id,user.id)).fetchone()[0]
+    pet_text=f"{pet[0]} ({pet[1]}) — {pet[2]} پت XP" if pet else "ندارد؛ /pet"
     await update.message.reply_text(
         f"👤 پروفایل {user.first_name}\n🏅 موجودی: {get_points(chat_id, user.id)} پوینت\n"
-        f"✨ عنوان: {title}\n🎁 نشان کنار نام: {gift}\n\nبرای دیدن کلکسیون /inventory را بزن."
+        f"✨ عنوان: {title}\n🎁 نشان کنار نام: {gift}\n⭐ سطح: {player_level(xp)} | {xp} XP\n"
+        f"🐈 پت: {pet_text}\n🃏 کارت‌ها: {card_count}\n🏆 {league_for(get_points(chat_id,user.id))}\n\n"
+        "کلکسیون: /inventory | /cards | اتاق: /room"
     )
 
 async def gift_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -498,8 +558,7 @@ async def gift_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
         conn.execute("INSERT INTO inventory(chat_id,user_id,item_id,quantity) VALUES(?,?,?,1) ON CONFLICT(chat_id,user_id,item_id) DO UPDATE SET quantity=quantity+1", (chat_id, receiver.id, item_id))
     await update.message.reply_text(f"🎁 {SHOP_ITEMS[item_id][0]} به {receiver.first_name} هدیه داده شد!")
 
-
-async def equip_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
+[18.12.26 | 22:55:55] async def equip_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
     if not context.args or context.args[0] not in SHOP_ITEMS or SHOP_ITEMS[context.args[0]][2] != "title":
         await update.message.reply_text("برای فعال کردن عنوان بنویس: /equip title_pro")
@@ -580,7 +639,8 @@ async def equipgift_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ).fetchone()
         if not row or row[0] < 1:
             await update.message.reply_text("این گیفت رو توی کلکسیونت نداری؛ اول /giftbox رو امتحان کن.")
-            return
+
+[18.12.26 | 22:55:55] return
         conn.execute(
             "INSERT INTO player_settings(chat_id,user_id,equipped_gift) VALUES(?,?,?) "
             "ON CONFLICT(chat_id,user_id) DO UPDATE SET equipped_gift=excluded.equipped_gift",
@@ -629,7 +689,8 @@ async def mission_claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "UPDATE players SET points=points+30 WHERE chat_id=? AND user_id=?",
             (chat_id, user.id)
         )
-    await update.message.reply_text("🎉 ۳۰ پوینت جایزه مأموریت روزانه گرفتی!")
+    add_xp(chat_id,user.id,10)
+    await update.message.reply_text("🎉 ۳۰ پوینت و ۱۰ XP جایزه مأموریت روزانه گرفتی!")
 
 def league_for(points):
     if points >= 2000: return "💎 لیگ الماس"
@@ -666,11 +727,21 @@ async def room_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (chat_id, user.id)
         ).fetchone()
     title_name = SHOP_ITEMS.get(title[0], ("بدون عنوان",0,""))[0] if title and title[0] else "بدون عنوان"
-    gift_name = SHOP_ITEMS.get(title[1], ("بدون نشان",0,""))[0] if title and len(title)>1 and title[1] else "بدون نشان"
+
+[18.12.26 | 22:55:56] gift_name = SHOP_ITEMS.get(title[1], ("بدون نشان",0,""))[0] if title and len(title)>1 and title[1] else "بدون نشان"
+    xp,season = get_xp(chat_id,user.id)
+    with db() as conn:
+        theme_row=conn.execute("SELECT theme FROM room_settings WHERE chat_id=? AND user_id=?",(chat_id,user.id)).fetchone()
+    theme=ROOM_THEMES.get(theme_row[0],ROOM_THEMES["neon"]) if theme_row else ROOM_THEMES["neon"]
+    pet_row=None
+    with db() as conn:
+        pet_row=conn.execute("SELECT pet_name,pet_type,pet_xp FROM pets WHERE chat_id=? AND user_id=?",(chat_id,user.id)).fetchone()
     item_lines = [f"• {SHOP_ITEMS.get(i,(i,0,''))[0]} × {q}" for i,q in items] or ["• هنوز آیتمی نداری"]
     await update.message.reply_text(
         f"🏠 <b>اتاق بازیکن: {user.first_name}</b>\n"
         f"🏅 {points} پوینت | {league_for(points)}\n✨ عنوان: {title_name}\n🎁 نشان کنار نام: {gift_name}\n"
+        f"⭐ سطح: {player_level(xp)} | {xp} XP\n🏠 تم اتاق: {theme}\n"
+        f"🐈 پت: {pet_row[0]+' — '+pet_row[1] if pet_row else 'هنوز پت نگرفتی؛ /pet'}\n"
         f"⚔️ تیم: {team[0] if team else 'بدون تیم'}\n\n🎒 کلکسیون:\n" + "\n".join(item_lines),
         parse_mode="HTML"
     )
@@ -732,7 +803,8 @@ async def teamjoin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         member = conn.execute(
             "SELECT 1 FROM team_members WHERE chat_id=? AND user_id=?", (chat_id,user.id)
         ).fetchone()
-        team = conn.execute(
+
+[18.12.26 | 22:55:56] team = conn.execute(
             "SELECT id FROM teams WHERE chat_id=? AND name=?", (chat_id,name)
         ).fetchone()
         if member:
@@ -785,7 +857,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ensure_player(chat.id, user)
     data = query.data
 
-    if data == "gifts_help":
+    if data == "pet_help":
+        await query.edit_message_text("🐈 پت اختصاصی بساز و رشدش بده:\n/pet — نمایش پت\n/petname اسم — اسم‌گذاری\n/petfeed — غذای رایگان روزانه", reply_markup=main_menu())
+    elif data == "cards_help":
+        await query.edit_message_text("🃏 کلکسیون کارت‌ها\n/cardpack — بسته رایگان روزانه\n/cards — آلبوم کارت‌ها\n/museum — موزه", reply_markup=main_menu())
+    elif data == "gifts_help":
         await query.edit_message_text(GIFT_GUIDE, parse_mode="HTML", reply_markup=main_menu())
     elif data == "missions_help":
         await query.edit_message_text(
@@ -812,9 +888,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"💰 موجودی {user.first_name}: {get_points(chat.id, user.id)} پوینت",
             reply_markup=main_menu()
         )
-    elif data == "payhelp":
+
+[18.12.26 | 22:56:00] elif data == "payhelp":
         await query.edit_message_text(
-            "🔁 **انتقال پوینت**\n"
+            "🔁 انتقال پوینت\n"
             "۱) روی پیام کسی که می‌خواهی برایش پوینت بفرستی ریپلای کن.\n"
             "۲) بنویس: /pay 20\n"
             "برای نمونه ۲۰ پوینت منتقل می‌شود.",
@@ -880,7 +957,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if active:
             await query.edit_message_text(
                 "⚠️ همین الان یک بازی سنگ‌کاغذقیچی در این گروه در جریانه.",
-                reply_markup=games_menu()
+
+[18.12.26 | 22:56:00] reply_markup=games_menu()
             )
             return
         game_id = str(random.randint(100000, 999999))
@@ -893,7 +971,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "choices": {}
         }
         await query.edit_message_text(
-            f"✊ **چالش سنگ‌کاغذقیچی!**\\n"
+            f"✊ چالش سنگ‌کاغذقیچی!\\n"
             f"👤 سازنده بازی: {user.first_name}\\n"
             "برای شرکت، دکمه زیر را بزنید.\\n"
             "🏆 جایزه برنده: ۲۰ پوینت",
@@ -966,7 +1044,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "💰 بازنده هیچ پوینتی از دست نداد."
         )
         context.chat_data.pop("active_rps", None)
-        await query.edit_message_text(final_text, reply_markup=games_menu())
+
+[18.12.26 | 22:56:00] await query.edit_message_text(final_text, reply_markup=games_menu())
     elif data == "tables":
         active_rps = context.chat_data.get("active_rps")
         active_xo = context.chat_data.get("active_xo")
@@ -1044,430 +1123,4 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         game["rolls"][user.id] = random.randint(1, 6)
         await query.answer("تاس تو ثبت شد! 🎲")
         if len(game["rolls"]) < 2:
-            await query.edit_message_text(
-                f"🎲 دوئل {game['n1']} و {game['n2']} در جریانه.\\n"
-                "یک تاس ثبت شده؛ منتظر بازیکن دوم هستیم.",
-                reply_markup=duel_roll_keyboard(game_id)
-            )
-            return
-        r1, r2 = game["rolls"][game["p1"]], game["rolls"][game["p2"]]
-        if r1 > r2:
-            change_points(chat.id, game["p1"], 20)
-            result = f"🏆 {game['n1']} برنده شد و ۲۰ پوینت جایزه گرفت!"
-        elif r2 > r1:
-            change_points(chat.id, game["p2"], 20)
-            result = f"🏆 {game['n2']} برنده شد و ۲۰ پوینت جایزه گرفت!"
-        else:
-            result = "🤝 مساوی شد؛ هر دو عدد یکسان آوردید."
-        context.chat_data.pop("active_duel_dice", None)
-        await query.edit_message_text(
-            f"🎲 نتیجه دوئل تاس\\n{game['n1']}: {r1}\\n{game['n2']}: {r2}\\n\\n"
-            f"{result}\\nهیچ پوینتی از بازنده کم نشد.",
-            reply_markup=games_menu()
-        )
-    elif data == "duel_quiz_create":
-        if context.chat_data.get("active_duel_quiz"):
-            await query.answer("یک میز مسابقه اطلاعات از قبل فعال است.", show_alert=True)
-            return
-        game_id = str(random.randint(100000, 999999))
-        context.chat_data["active_duel_quiz"] = {
-            "id": game_id, "p1": user.id, "n1": user.first_name,
-            "p2": None, "n2": None, "finished": False
-        }
-        await query.edit_message_text(
-            f"🧠 میز مسابقه اطلاعات ساخته شد!\\n👤 سازنده: {user.first_name}\\n"
-            "بازیکن دوم برای پیوستن دکمه زیر را بزند.",
-            reply_markup=duel_lobby_keyboard("dq", game_id)
-        )
-    elif data.startswith("dq_join_"):
-        game_id = data.split("_", 2)[2]
-        game = context.chat_data.get("active_duel_quiz")
-        if not game or game["id"] != game_id:
-            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
-            return
-        if user.id == game["p1"]:
-            await query.answer("نمی‌تونی با خودت مسابقه بدی.", show_alert=True)
-            return
-        if game["p2"] is not None:
-            await query.answer("این میز پر شده.", show_alert=True)
-            return
-        game["p2"], game["n2"] = user.id, user.first_name
-        await query.edit_message_text(
-            f"🧠 مسابقه اطلاعات شروع شد!\\n{game['n1']} در برابر {game['n2']}\\n"
-            "سؤال: بزرگ‌ترین سیاره منظومه شمسی کدام است؟\\n"
-            "هر دو نفر پاسخ می‌دهند؛ اولین پاسخ درست برنده ۲۰ پوینت جایزه می‌شود.",
-            reply_markup=duel_quiz_keyboard(game_id)
-        )
-    elif data.startswith("dq_answer_"):
-        parts = data.split("_")
-        if len(parts) != 4:
-            return
-        game_id, answer = parts[2], int(parts[3])
-        game = context.chat_data.get("active_duel_quiz")
-        if not game or game["id"] != game_id or game["p2"] is None or game["finished"]:
-            await query.answer("این مسابقه دیگر فعال نیست.", show_alert=True)
-            return
-        if user.id not in (game["p1"], game["p2"]):
-            await query.answer("این مسابقه مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
-            return
-        if answer != 1:
-            await query.answer("پاسخ درست نیست؛ دوباره تلاش کن.", show_alert=True)
-            return
-        game["finished"] = True
-        change_points(chat.id, user.id, 20)
-        winner_name = game["n1"] if user.id == game["p1"] else game["n2"]
-        context.chat_data.pop("active_duel_quiz", None)
-        await query.edit_message_text(
-            f"🧠 پاسخ درست: مشتری 🪐\\n🏆 {winner_name} زودتر جواب درست داد و ۲۰ پوینت جایزه گرفت!\\n"
-            "هیچ پوینتی از بازنده کم نشد.",
-            reply_markup=games_menu()
-        )
-    elif data == "detective_create":
-        if context.chat_data.get("active_detective"):
-            await query.answer("یک میز کارآگاه از قبل فعال است.", show_alert=True)
-            return
-        game_id = str(random.randint(100000, 999999))
-        context.chat_data["active_detective"] = {
-            "id": game_id, "p1": user.id, "n1": user.first_name,
-            "p2": None, "n2": None, "finished": False
-        }
-        await query.edit_message_text(
-            f"🕵️ میز کارآگاه ساخته شد!\n👤 سازنده: {user.first_name}\n"
-            "بازیکن دوم برای پیوستن دکمه زیر را بزند.\n"
-            "بعد از شروع، هر دو باید معمای کارآگاهی را حل کنند. برنده ۲۰ پوینت جایزه می‌گیرد؛ هیچ پوینتی کم نمی‌شود.",
-            reply_markup=duel_lobby_keyboard("det", game_id)
-        )
-    elif data.startswith("det_join_"):
-        game_id = data.split("_", 2)[2]
-        game = context.chat_data.get("active_detective")
-        if not game or game["id"] != game_id:
-            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
-            return
-        if user.id == game["p1"]:
-            await query.answer("نمی‌تونی با خودت بازی کنی.", show_alert=True)
-            return
-        if game["p2"] is not None:
-            await query.answer("این میز پر شده.", show_alert=True)
-            return
-        game["p2"], game["n2"] = user.id, user.first_name
-        await query.edit_message_text(
-            f"🕵️ پرونده باز شد!\n{game['n1']} در برابر {game['n2']}\n\n"
-            "🔎 معما: من کلیدهای زیادی دارم، اما هیچ دری را باز نمی‌کنم. من چی هستم؟\n"
-            "هر دو بازیکن می‌توانند پاسخ بدهند؛ اولین پاسخ درست برنده ۲۰ پوینت می‌گیرد.",
-            reply_markup=detective_keyboard(game_id)
-        )
-    elif data.startswith("det_answer_"):
-        parts = data.split("_")
-        if len(parts) != 4:
-            return
-        game_id, answer = parts[2], int(parts[3])
-        game = context.chat_data.get("active_detective")
-        if not game or game["id"] != game_id or game["p2"] is None or game["finished"]:
-            await query.answer("این پرونده دیگر فعال نیست.", show_alert=True)
-            return
-        if user.id not in (game["p1"], game["p2"]):
-            await query.answer("این معما مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
-            return
-        if answer != 0:
-            await query.answer("این گزینه درست نیست؛ دوباره فکر کن! 🔍", show_alert=True)
-            return
-        game["finished"] = True
-        change_points(chat.id, user.id, 20)
-        winner_name = game["n1"] if user.id == game["p1"] else game["n2"]
-        context.chat_data.pop("active_detective", None)
-        await query.edit_message_text(
-            f"🕵️ پرونده حل شد! پاسخ درست: پیانو 🎹\n"
-            f"🏆 {winner_name} زودتر معما را حل کرد و ۲۰ پوینت جایزه گرفت!\n"
-            "هیچ پوینتی از بازنده کم نشد.",
-            reply_markup=games_menu()
-        )
-    elif data == "guess_create":
-        if context.chat_data.get("active_guess"):
-            await query.answer("یک میز حدس عدد از قبل فعال است.", show_alert=True)
-            return
-        game_id = str(random.randint(100000, 999999))
-        context.chat_data["active_guess"] = {
-            "id": game_id, "p1": user.id, "n1": user.first_name,
-            "p2": None, "n2": None, "picks": {}, "target": random.randint(1, 5)
-        }
-        await query.edit_message_text(
-            f"🔢 میز حدس عدد ساخته شد!\n👤 سازنده: {user.first_name}\n"
-            "بازیکن دوم برای پیوستن دکمه زیر را بزند.",
-            reply_markup=duel_lobby_keyboard("gn", game_id)
-        )
-    elif data.startswith("gn_join_"):
-        game_id = data.split("_", 2)[2]
-        game = context.chat_data.get("active_guess")
-        if not game or game["id"] != game_id:
-            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
-            return
-        if user.id == game["p1"]:
-            await query.answer("نمی‌تونی با خودت بازی کنی.", show_alert=True)
-            return
-        if game["p2"] is not None:
-            await query.answer("این میز پر شده.", show_alert=True)
-            return
-        game["p2"], game["n2"] = user.id, user.first_name
-        await query.edit_message_text(
-            f"🔢 {game['n1']} در برابر {game['n2']}\n"
-            "یک عدد از ۱ تا ۵ انتخاب کنید؛ هرکس به عدد مخفی نزدیک‌تر باشد برنده ۲۰ پوینت می‌شود.",
-            reply_markup=guess_number_keyboard(game_id)
-        )
-    elif data.startswith("gn_pick_"):
-        parts = data.split("_")
-        if len(parts) != 4:
-            return
-        game_id, pick = parts[2], int(parts[3])
-        game = context.chat_data.get("active_guess")
-        if not game or game["id"] != game_id or game["p2"] is None:
-            await query.answer("این بازی دیگر فعال نیست.", show_alert=True)
-            return
-        if user.id not in (game["p1"], game["p2"]):
-            await query.answer("این بازی مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
-            return
-        if user.id in game["picks"]:
-            await query.answer("انتخابت قبلاً ثبت شده؛ منتظر حریف بمان.", show_alert=True)
-            return
-        game["picks"][user.id] = pick
-        await query.answer("حدست ثبت شد!")
-        if len(game["picks"]) < 2:
-            await query.edit_message_text(
-                "🔢 حدس یک بازیکن ثبت شد؛ منتظر بازیکن دوم هستیم.",
-                reply_markup=guess_number_keyboard(game_id)
-            )
-            return
-        p1, p2, target = game["p1"], game["p2"], game["target"]
-        d1, d2 = abs(game["picks"][p1] - target), abs(game["picks"][p2] - target)
-        if d1 < d2:
-            change_points(chat.id, p1, 20)
-            result = f"🏆 {game['n1']} برنده شد و ۲۰ پوینت جایزه گرفت!"
-        elif d2 < d1:
-            change_points(chat.id, p2, 20)
-            result = f"🏆 {game['n2']} برنده شد و ۲۰ پوینت جایزه گرفت!"
-        else:
-            result = "🤝 مساوی شدید؛ این دور برنده‌ای نداشت."
-        context.chat_data.pop("active_guess", None)
-        await query.edit_message_text(
-            f"🔢 عدد مخفی {target} بود.\n{game['n1']}: {game['picks'][p1]} | {game['n2']}: {game['picks'][p2]}\n\n"
-            f"{result}\nهیچ پوینتی از کسی کم نشد.", reply_markup=games_menu()
-        )
-    elif data == "speed_create":
-        if context.chat_data.get("active_speed"):
-            await query.answer("یک میز سرعت عمل از قبل فعال است.", show_alert=True)
-            return
-        game_id = str(random.randint(100000, 999999))
-        context.chat_data["active_speed"] = {
-            "id": game_id, "p1": user.id, "n1": user.first_name,
-            "p2": None, "n2": None
-        }
-        await query.edit_message_text(
-            f"⚡ میز سرعت عمل ساخته شد!\n👤 سازنده: {user.first_name}\n"
-            "بازیکن دوم برای شروع رقابت بپیوندد.",
-            reply_markup=duel_lobby_keyboard("sp", game_id)
-        )
-    elif data.startswith("sp_join_"):
-        game_id = data.split("_", 2)[2]
-        game = context.chat_data.get("active_speed")
-        if not game or game["id"] != game_id:
-            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
-            return
-        if user.id == game["p1"]:
-            await query.answer("نمی‌تونی با خودت رقابت کنی.", show_alert=True)
-            return
-        if game["p2"] is not None:
-            await query.answer("این میز پر شده.", show_alert=True)
-            return
-        game["p2"], game["n2"] = user.id, user.first_name
-        await query.edit_message_text(
-            f"⚡ رقابت شروع شد: {game['n1']} در برابر {game['n2']}\n"
-            "هر دو بازیکن دکمه را بزنند؛ اولین نفر ۲۰ پوینت جایزه می‌گیرد!",
-            reply_markup=speed_keyboard(game_id)
-        )
-    elif data.startswith("sp_hit_"):
-        game_id = data.split("_", 2)[2]
-        game = context.chat_data.get("active_speed")
-        if not game or game["id"] != game_id or game["p2"] is None:
-            await query.answer("این رقابت دیگر فعال نیست.", show_alert=True)
-            return
-        if user.id not in (game["p1"], game["p2"]):
-            await query.answer("این رقابت مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
-            return
-        change_points(chat.id, user.id, 20)
-        context.chat_data.pop("active_speed", None)
-        await query.edit_message_text(
-            f"⚡ {user.first_name} زودتر دکمه را زد و ۲۰ پوینت جایزه گرفت!\n"
-            "هیچ پوینتی از بازیکن دیگر کم نشد.", reply_markup=games_menu()
-        )
-    elif data == "xo_create":
-        if context.chat_data.get("active_xo"):
-            await query.answer("یک میز دوز از قبل در این گروه فعال است.", show_alert=True)
-            return
-        game_id = str(random.randint(100000, 999999))
-        context.chat_data["active_xo"] = {
-            "id": game_id, "x_id": user.id, "x_name": user.first_name,
-            "o_id": None, "o_name": None, "board": [""] * 9,
-            "turn": "X", "finished": False
-        }
-        await query.edit_message_text(
-            f"⭕ میز دوز ساخته شد!\\n👤 سازنده: {user.first_name}\\n"
-            "بازیکن دوم برای پیوستن دکمه زیر را بزند.\\n"
-            "🏆 بازی دوستانه است؛ بدون شرط و بدون کم شدن پوینت.",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🙋 پیوستن به میز دوز", callback_data=f"xo_join_{game_id}")
-            ]])
-        )
-    elif data.startswith("xo_join_"):
-        game_id = data.split("_", 2)[2]
-        game = context.chat_data.get("active_xo")
-        if not game or game["id"] != game_id:
-            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
-            return
-        if user.id == game["x_id"]:
-            await query.answer("سازنده نمی‌تواند با خودش بازی کند.", show_alert=True)
-            return
-        if game["o_id"] is not None:
-            await query.answer("این میز قبلاً پر شده.", show_alert=True)
-            return
-        game["o_id"] = user.id
-        game["o_name"] = user.first_name
-        await query.edit_message_text(
-            xo_board_text(game),
-            reply_markup=xo_keyboard(game_id, game["board"])
-        )
-    elif data.startswith("xo_") and data != "xo_create":
-        parts = data.split("_")
-        if len(parts) != 3:
-            return
-        game_id, cell = parts[1], int(parts[2])
-        game = context.chat_data.get("active_xo")
-        if not game or game["id"] != game_id or game["o_id"] is None or game["finished"]:
-            await query.answer("این بازی فعال نیست.", show_alert=True)
-            return
-        if user.id not in (game["x_id"], game["o_id"]):
-            await query.answer("تماشاگرها نمی‌توانند مهره بگذارند.", show_alert=True)
-            return
-        expected = game["x_id"] if game["turn"] == "X" else game["o_id"]
-        if user.id != expected:
-            await query.answer("الان نوبت حریف است.", show_alert=True)
-            return
-        if game["board"][cell]:
-            await query.answer("این خانه پر است.", show_alert=True)
-            return
-        mark = game["turn"]
-        game["board"][cell] = mark
-        wins = [(0,1,2),(3,4,5),(6,7,8),(0,3,6),(1,4,7),(2,5,8),(0,4,8),(2,4,6)]
-        winner = any(all(game["board"][i] == mark for i in line) for line in wins)
-        if winner:
-            game["finished"] = True
-            winner_id = game["x_id"] if mark == "X" else game["o_id"]
-            winner_name = game["x_name"] if mark == "X" else game["o_name"]
-            change_points(chat.id, winner_id, 20)
-            result = f"🏆 {winner_name} برنده دوز شد و ۲۰ پوینت جایزه گرفت!"
-            # Free reward only: no entry fee and no points are deducted.
-            context.chat_data.pop("active_xo", None)
-            await query.edit_message_text(
-                f"{xo_board_text(game)}\\n\\n{result}\\n🤝 بازی دوستانه بود.",
-                reply_markup=xo_keyboard(game_id, game["board"], finished=True)
-            )
-            return
-        if all(game["board"]):
-            context.chat_data.pop("active_xo", None)
-            await query.edit_message_text(
-                f"⭕ بازی مساوی شد!\\n{game['x_name']} و {game['o_name']} مساوی کردند.",
-                reply_markup=xo_keyboard(game_id, game["board"], finished=True)
-            )
-            return
-        game["turn"] = "O" if mark == "X" else "X"
-        await query.edit_message_text(
-            xo_board_text(game),
-            reply_markup=xo_keyboard(game_id, game["board"])
-        )
-    elif data == "noop":
-        await query.answer("این خانه قابل انتخاب نیست.", show_alert=False)
-    elif data == "dice":
-        roll = random.randint(1, 6)
-        if roll >= 4:
-            change_points(chat.id, user.id, 10)
-            msg = f"🎲 عدد تاس: {roll}\nآفرین! ۱۰ پوینت جایزه گرفتی."
-        else:
-            msg = f"🎲 عدد تاس: {roll}\nاین بار جایزه‌ای نشد؛ دوباره امتحان کن."
-        await query.edit_message_text(msg, reply_markup=games_menu())
-    elif data == "quiz":
-        questions = [
-            ("بزرگ‌ترین سیاره منظومه شمسی کدام است؟", ["مریخ", "مشتری", "زهره"], 1),
-            ("آب از چند اتم هیدروژن و اکسیژن ساخته شده؟", ["۲ هیدروژن و ۱ اکسیژن", "۱ هیدروژن و ۲ اکسیژن", "۳ اکسیژن"], 0),
-            ("پایتخت ژاپن کدام است؟", ["سئول", "پکن", "توکیو"], 2),
-        ]
-        q, opts, correct = random.choice(questions)
-        context.user_data["quiz_answer"] = correct
-        keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton(opt, callback_data=f"answer_{i}")]
-            for i, opt in enumerate(opts)
-        ] + [[InlineKeyboardButton("⬅️ بازگشت", callback_data="games")]])
-        context.user_data["quiz_question"] = q
-        await query.edit_message_text("🧠 " + q, reply_markup=keyboard)
-    elif data.startswith("answer_"):
-        correct = context.user_data.get("quiz_answer")
-        if correct is not None and int(data.split("_")[1]) == correct:
-            change_points(chat.id, user.id, 20)
-            msg = "✅ درست گفتی! ۲۰ پوینت گرفتی."
-        else:
-            msg = "❌ پاسخ درست نبود؛ دفعه بعد موفق می‌شی!"
-        context.user_data.pop("quiz_answer", None)
-        await query.edit_message_text(msg, reply_markup=games_menu())
-    elif data == "chest":
-        # Free daily chest; no entry fee and no points are risked.
-        today = datetime.now(timezone.utc).date().isoformat()
-        key = f"chest_{chat.id}_{user.id}"
-        if context.user_data.get(key) == today:
-            msg = "🗝 صندوق رایگان امروزت را باز کردی؛ فردا برگرد!"
-        else:
-            reward = random.choice([5, 10, 15, 20, 25])
-            change_points(chat.id, user.id, reward)
-            context.user_data[key] = today
-            msg = f"🎉 صندوق رایگان باز شد و {reward} پوینت گرفتی!"
-        await query.edit_message_text(msg, reply_markup=games_menu())
-
-
-async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    log.exception("Unhandled error: %s", context.error)
-
-
-def main():
-    if not TOKEN:
-        raise RuntimeError("BOT_TOKEN is missing. Add it in Railway Variables.")
-    db().close()
-    app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("menu", menu))
-    app.add_handler(CommandHandler("help", help_cmd))
-    app.add_handler(CommandHandler("balance", balance))
-    app.add_handler(CommandHandler("pay", pay))
-    app.add_handler(CommandHandler("top", top))
-    app.add_handler(CommandHandler("daily", daily))
-    app.add_handler(CommandHandler("games", games))
-    app.add_handler(CommandHandler("shop", shop_cmd))
-    app.add_handler(CommandHandler("inventory", inventory_cmd))
-    app.add_handler(CommandHandler("profile", profile_cmd))
-    app.add_handler(CommandHandler("gift", gift_item))
-    app.add_handler(CommandHandler("equip", equip_item))
-    app.add_handler(CommandHandler("gifts", gifts_cmd))
-    app.add_handler(CommandHandler("giftbox", giftbox_cmd))
-    app.add_handler(CommandHandler("equipgift", equipgift_cmd))
-    app.add_handler(CommandHandler("unequipgift", unequipgift_cmd))
-    app.add_handler(CommandHandler("missions", missions_cmd))
-    app.add_handler(CommandHandler("missionclaim", mission_claim))
-    app.add_handler(CommandHandler("league", league_cmd))
-    app.add_handler(CommandHandler("room", room_cmd))
-    app.add_handler(CommandHandler("team", team_cmd))
-    app.add_handler(CommandHandler("teamjoin", teamjoin_cmd))
-    app.add_handler(CommandHandler("teamleave", teamleave_cmd))
-    app.add_handler(CommandHandler("teamtop", teamtop_cmd))
-    app.add_handler(CallbackQueryHandler(button_handler))
-    app.add_error_handler(error_handler)
-    log.info("CAT POINT is starting...")
-    app.run_polling(drop_pending_updates=True)
-
-
-if __name__ == "__main__":
-    main()
+          
