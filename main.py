@@ -105,8 +105,44 @@ def games_menu():
             InlineKeyboardButton("🧠 سؤال اطلاعات عمومی", callback_data="quiz"),
             InlineKeyboardButton("🗝 صندوق رایگان", callback_data="chest")
         ],
+        [InlineKeyboardButton("⭕ دوز دونفره", callback_data="xo_create")],
+        [InlineKeyboardButton("🪑 میزهای بازی گروه", callback_data="tables")],
         [InlineKeyboardButton("⬅️ منوی اصلی", callback_data="home")]
     ])
+
+
+def rps_lobby_keyboard(game_id):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🙋 پیوستن به بازی", callback_data=f"rjoin_{game_id}")
+    ]])
+
+def rps_choice_keyboard(game_id):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("✊ سنگ", callback_data=f"rpick_{game_id}_rock"),
+        InlineKeyboardButton("✋ کاغذ", callback_data=f"rpick_{game_id}_paper"),
+        InlineKeyboardButton("✌️ قیچی", callback_data=f"rpick_{game_id}_scissors")
+    ]])
+
+
+def xo_keyboard(game_id, board, finished=False):
+    rows = []
+    for r in range(3):
+        row = []
+        for c in range(3):
+            idx = r * 3 + c
+            label = board[idx] if board[idx] else "▫️"
+            row.append(InlineKeyboardButton(
+                label, callback_data=f"xo_{game_id}_{idx}" if not finished and not board[idx] else "noop"
+            ))
+        rows.append(row)
+    return InlineKeyboardMarkup(rows)
+
+def xo_board_text(game):
+    return (
+        f"⭕ دوز دونفره\\n"
+        f"❎ {game['x_name']}  |  ⭕ {game['o_name']}\\n"
+        f"نوبت: {'❎ ' + game['x_name'] if game['turn'] == 'X' else '⭕ ' + game['o_name']}"
+    )
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -312,24 +348,197 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "games":
         await query.edit_message_text("🎮 بازی‌ها:", reply_markup=games_menu())
     elif data == "rps":
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✊ سنگ", callback_data="rps_rock"),
-            InlineKeyboardButton("✋ کاغذ", callback_data="rps_paper"),
-            InlineKeyboardButton("✌️ قیچی", callback_data="rps_scissors")
-        ], [InlineKeyboardButton("⬅️ بازگشت", callback_data="games")]])
-        await query.edit_message_text("✊ انتخابت را بزن؛ برد ۱۵ پوینت جایزه دارد.", reply_markup=keyboard)
-    elif data.startswith("rps_"):
-        choice = data.split("_", 1)[1]
-        bot_choice = random.choice(["rock", "paper", "scissors"])
+        active = context.chat_data.get("active_rps")
+        if active:
+            await query.edit_message_text(
+                "⚠️ همین الان یک بازی سنگ‌کاغذقیچی در این گروه در جریانه.",
+                reply_markup=games_menu()
+            )
+            return
+        game_id = str(random.randint(100000, 999999))
+        context.chat_data["active_rps"] = {
+            "id": game_id,
+            "creator_id": user.id,
+            "creator_name": user.first_name,
+            "opponent_id": None,
+            "opponent_name": None,
+            "choices": {}
+        }
+        await query.edit_message_text(
+            f"✊ **چالش سنگ‌کاغذقیچی!**\\n"
+            f"👤 سازنده بازی: {user.first_name}\\n"
+            "برای شرکت، دکمه زیر را بزنید.\\n"
+            "🏆 جایزه برنده: ۲۰ پوینت",
+            reply_markup=rps_lobby_keyboard(game_id),
+            parse_mode="Markdown"
+        )
+    elif data.startswith("rjoin_"):
+        game_id = data.split("_", 1)[1]
+        game = context.chat_data.get("active_rps")
+        if not game or game["id"] != game_id:
+            await query.answer("این بازی دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id == game["creator_id"]:
+            await query.answer("نمی‌تونی با خودت بازی کنی!", show_alert=True)
+            return
+        if game["opponent_id"] is not None:
+            await query.answer("یک نفر قبلاً وارد این بازی شده.", show_alert=True)
+            return
+        game["opponent_id"] = user.id
+        game["opponent_name"] = user.first_name
+        game["choices"] = {}
+        await query.edit_message_text(
+            f"🎮 بازی شروع شد!\\n"
+            f"👤 بازیکن اول: {game['creator_name']}\\n"
+            f"👤 بازیکن دوم: {game['opponent_name']}\\n\\n"
+            "هر بازیکن انتخاب خودش را مخفیانه بزند. "
+            "نتیجه بعد از انتخاب هر دو اعلام می‌شود.",
+            reply_markup=rps_choice_keyboard(game_id)
+        )
+    elif data.startswith("rpick_"):
+        parts = data.split("_")
+        if len(parts) != 3:
+            return
+        game_id, choice = parts[1], parts[2]
+        game = context.chat_data.get("active_rps")
+        if not game or game["id"] != game_id or game["opponent_id"] is None:
+            await query.answer("این بازی دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id not in (game["creator_id"], game["opponent_id"]):
+            await query.answer("این بازی مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
+            return
+        if user.id in game["choices"]:
+            await query.answer("انتخابت قبلاً ثبت شده؛ منتظر حریف بمان.", show_alert=True)
+            return
+        game["choices"][user.id] = choice
+        await query.answer("انتخابت مخفیانه ثبت شد! 🔒")
+        if len(game["choices"]) < 2:
+            await query.edit_message_text(
+                f"✊ بازی بین {game['creator_name']} و {game['opponent_name']} در جریانه.\\n"
+                "🔒 انتخاب یک نفر ثبت شده؛ نفر دوم انتخابش را بزند.",
+                reply_markup=rps_choice_keyboard(game_id)
+            )
+            return
+        a = game["choices"][game["creator_id"]]
+        b = game["choices"][game["opponent_id"]]
         names = {"rock": "سنگ ✊", "paper": "کاغذ ✋", "scissors": "قیچی ✌️"}
-        if choice == bot_choice:
-            msg = f"🤝 مساوی شد!\nتو: {names[choice]}\nمن: {names[bot_choice]}"
-        elif (choice, bot_choice) in [("rock", "scissors"), ("paper", "rock"), ("scissors", "paper")]:
-            change_points(chat.id, user.id, 15)
-            msg = f"🎉 بردی! ۱۵ پوینت جایزه گرفتی.\nتو: {names[choice]}\nمن: {names[bot_choice]}"
+        if a == b:
+            result = "🤝 بازی مساوی شد؛ هیچ‌کس پوینت از دست نداد."
+        elif (a, b) in [("rock", "scissors"), ("paper", "rock"), ("scissors", "paper")]:
+            change_points(chat.id, game["creator_id"], 20)
+            result = f"🏆 {game['creator_name']} برنده شد و ۲۰ پوینت جایزه گرفت!"
         else:
-            msg = f"این بار من بردم!\nتو: {names[choice]}\nمن: {names[bot_choice]}"
-        await query.edit_message_text(msg, reply_markup=games_menu())
+            change_points(chat.id, game["opponent_id"], 20)
+            result = f"🏆 {game['opponent_name']} برنده شد و ۲۰ پوینت جایزه گرفت!"
+        final_text = (
+            f"✊ نتیجه سنگ‌کاغذقیچی\\n"
+            f"👤 {game['creator_name']}: {names[a]}\\n"
+            f"👤 {game['opponent_name']}: {names[b]}\\n\\n"
+            f"{result}\\n"
+            "💰 بازنده هیچ پوینتی از دست نداد."
+        )
+        context.chat_data.pop("active_rps", None)
+        await query.edit_message_text(final_text, reply_markup=games_menu())
+    elif data == "tables":
+        active_rps = context.chat_data.get("active_rps")
+        active_xo = context.chat_data.get("active_xo")
+        status = []
+        if active_rps:
+            status.append("✊ یک میز سنگ‌کاغذقیچی در انتظار بازیکن دوم است.")
+        if active_xo:
+            status.append("⭕ یک میز دوز در حال بازی است.")
+        if not status:
+            status.append("هنوز میزی فعال نیست. از منوی بازی‌ها یک میز جدید بساز!")
+        await query.edit_message_text(
+            "🪑 میزهای بازی این گروه\\n\\n" + "\\n".join(status),
+            reply_markup=games_menu()
+        )
+    elif data == "xo_create":
+        if context.chat_data.get("active_xo"):
+            await query.answer("یک میز دوز از قبل در این گروه فعال است.", show_alert=True)
+            return
+        game_id = str(random.randint(100000, 999999))
+        context.chat_data["active_xo"] = {
+            "id": game_id, "x_id": user.id, "x_name": user.first_name,
+            "o_id": None, "o_name": None, "board": [""] * 9,
+            "turn": "X", "finished": False
+        }
+        await query.edit_message_text(
+            f"⭕ میز دوز ساخته شد!\\n👤 سازنده: {user.first_name}\\n"
+            "بازیکن دوم برای پیوستن دکمه زیر را بزند.\\n"
+            "🏆 بازی دوستانه است؛ بدون شرط و بدون کم شدن پوینت.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🙋 پیوستن به میز دوز", callback_data=f"xo_join_{game_id}")
+            ]])
+        )
+    elif data.startswith("xo_join_"):
+        game_id = data.split("_", 2)[2]
+        game = context.chat_data.get("active_xo")
+        if not game or game["id"] != game_id:
+            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id == game["x_id"]:
+            await query.answer("سازنده نمی‌تواند با خودش بازی کند.", show_alert=True)
+            return
+        if game["o_id"] is not None:
+            await query.answer("این میز قبلاً پر شده.", show_alert=True)
+            return
+        game["o_id"] = user.id
+        game["o_name"] = user.first_name
+        await query.edit_message_text(
+            xo_board_text(game),
+            reply_markup=xo_keyboard(game_id, game["board"])
+        )
+    elif data.startswith("xo_") and data != "xo_create":
+        parts = data.split("_")
+        if len(parts) != 3:
+            return
+        game_id, cell = parts[1], int(parts[2])
+        game = context.chat_data.get("active_xo")
+        if not game or game["id"] != game_id or game["o_id"] is None or game["finished"]:
+            await query.answer("این بازی فعال نیست.", show_alert=True)
+            return
+        if user.id not in (game["x_id"], game["o_id"]):
+            await query.answer("تماشاگرها نمی‌توانند مهره بگذارند.", show_alert=True)
+            return
+        expected = game["x_id"] if game["turn"] == "X" else game["o_id"]
+        if user.id != expected:
+            await query.answer("الان نوبت حریف است.", show_alert=True)
+            return
+        if game["board"][cell]:
+            await query.answer("این خانه پر است.", show_alert=True)
+            return
+        mark = game["turn"]
+        game["board"][cell] = mark
+        wins = [(0,1,2),(3,4,5),(6,7,8),(0,3,6),(1,4,7),(2,5,8),(0,4,8),(2,4,6)]
+        winner = any(all(game["board"][i] == mark for i in line) for line in wins)
+        if winner:
+            game["finished"] = True
+            winner_id = game["x_id"] if mark == "X" else game["o_id"]
+            winner_name = game["x_name"] if mark == "X" else game["o_name"]
+            change_points(chat.id, winner_id, 20)
+            result = f"🏆 {winner_name} برنده دوز شد و ۲۰ پوینت جایزه گرفت!"
+            # Free reward only: no entry fee and no points are deducted.
+            context.chat_data.pop("active_xo", None)
+            await query.edit_message_text(
+                f"{xo_board_text(game)}\\n\\n{result}\\n🤝 بازی دوستانه بود.",
+                reply_markup=xo_keyboard(game_id, game["board"], finished=True)
+            )
+            return
+        if all(game["board"]):
+            context.chat_data.pop("active_xo", None)
+            await query.edit_message_text(
+                f"⭕ بازی مساوی شد!\\n{game['x_name']} و {game['o_name']} مساوی کردند.",
+                reply_markup=xo_keyboard(game_id, game["board"], finished=True)
+            )
+            return
+        game["turn"] = "O" if mark == "X" else "X"
+        await query.edit_message_text(
+            xo_board_text(game),
+            reply_markup=xo_keyboard(game_id, game["board"])
+        )
+    elif data == "noop":
+        await query.answer("این خانه قابل انتخاب نیست.", show_alert=False)
     elif data == "dice":
         roll = random.randint(1, 6)
         if roll >= 4:
