@@ -329,6 +329,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🐱 راهنمای CAT POINT\n\n"
         "/menu — نمایش منو\n"
         "/balance — موجودی خودت\n"
+        "/addpoints 100 — شارژ پوینت بازیکن (فقط مدیران، با ریپلای)\n"
         "/pay 20 — انتقال ۲۰ پوینت به کسی که به پیامش ریپلای کرده‌ای\n"
         "/top — جدول برترین‌های همین گروه\n"
         "/daily — دریافت جایزه روزانه\n"
@@ -410,6 +411,59 @@ async def pay(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"👤 فرستنده: {sender.first_name}\n"
         f"👤 گیرنده: {receiver.first_name}\n"
         f"💰 مقدار: {amount} پوینت"
+    )
+
+
+async def addpoints_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    message = update.effective_message
+    admin = update.effective_user
+
+    if chat.type not in ("group", "supergroup"):
+        await message.reply_text("این دستور فقط داخل گروه قابل استفاده است.")
+        return
+
+    try:
+        member = await context.bot.get_chat_member(chat.id, admin.id)
+    except Exception:
+        await message.reply_text("نتوانستم دسترسی مدیریت شما را بررسی کنم.")
+        return
+
+    if member.status not in ("administrator", "creator"):
+        await message.reply_text("⛔ فقط مدیران گروه می‌توانند پوینت شارژ کنند.")
+        return
+
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        await message.reply_text("برای شارژ، روی پیام بازیکن ریپلای کن و بنویس: /addpoints 100")
+        return
+
+    target = message.reply_to_message.from_user
+    if target.is_bot:
+        await message.reply_text("نمی‌توان برای ربات پوینت شارژ کرد.")
+        return
+
+    if len(context.args) != 1:
+        await message.reply_text("فرمت درست: /addpoints 100 (با ریپلای روی پیام بازیکن)")
+        return
+
+    try:
+        amount = int(context.args[0])
+    except ValueError:
+        await message.reply_text("مقدار باید عدد صحیح باشد.")
+        return
+
+    if not 1 <= amount <= 10000:
+        await message.reply_text("مقدار شارژ باید بین ۱ تا ۱۰۰۰۰ پوینت باشد.")
+        return
+
+    ensure_player(chat.id, target)
+    change_points(chat.id, target.id, amount)
+    new_balance = get_points(chat.id, target.id)
+    await message.reply_text(
+        f"✅ شارژ پوینت انجام شد!\n"
+        f"👤 بازیکن: {target.first_name}\n"
+        f"➕ مقدار شارژ: {amount} پوینت\n"
+        f"💰 موجودی جدید: {new_balance} پوینت"
     )
 
 
@@ -1442,6 +1496,7 @@ def main():
     app.add_handler(CommandHandler("menu", menu))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("balance", balance))
+    app.add_handler(CommandHandler("addpoints", addpoints_cmd))
     app.add_handler(CommandHandler("pay", pay))
     app.add_handler(CommandHandler("top", top))
     app.add_handler(CommandHandler("daily", daily))
