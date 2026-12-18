@@ -104,22 +104,6 @@ def db():
             PRIMARY KEY(chat_id, user_id)
         )
     """)
-    # Simple collectible cards and virtual pet (daily rewards are free).
-    conn.execute("""CREATE TABLE IF NOT EXISTS pets (
-        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-        pet_name TEXT NOT NULL DEFAULT 'Mimi', pet_xp INTEGER NOT NULL DEFAULT 0,
-        fed_date TEXT, PRIMARY KEY(chat_id,user_id))""")
-    conn.execute("""CREATE TABLE IF NOT EXISTS cards (
-        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, card_id TEXT NOT NULL,
-        quantity INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY(chat_id,user_id,card_id))""")
-    conn.execute("""CREATE TABLE IF NOT EXISTS cardpack_claims (
-        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, claim_date TEXT NOT NULL,
-        PRIMARY KEY(chat_id,user_id,claim_date))""")
-    try:
-        conn.execute("ALTER TABLE player_settings ADD COLUMN equipped_card TEXT")
-    except sqlite3.OperationalError:
-        pass
     conn.commit()
     return conn
 
@@ -171,9 +155,7 @@ def main_menu():
         [InlineKeyboardButton("🎁 گیفت‌ها", callback_data="gifts_help"),
          InlineKeyboardButton("🎯 مأموریت‌ها", callback_data="missions_help")],
         [InlineKeyboardButton("🏆 لیگ من", callback_data="league_help"),
-         InlineKeyboardButton("⚔️ تیم‌ها", callback_data="teams_help")],
-        [InlineKeyboardButton("🐈 پت من", callback_data="pet_help"),
-         InlineKeyboardButton("🃏 کارت‌ها", callback_data="cards_help")]
+         InlineKeyboardButton("⚔️ تیم‌ها", callback_data="teams_help")]
     ])
 
 
@@ -263,7 +245,9 @@ def rps_choice_keyboard(game_id):
 def duel_lobby_keyboard(prefix, game_id):
     return InlineKeyboardMarkup([[
         InlineKeyboardButton("🙋 پیوستن به میز", callback_data=f"{prefix}_join_{game_id}")
-    ]])def duel_roll_keyboard(game_id):
+    ]])
+
+def duel_roll_keyboard(game_id):
     return InlineKeyboardMarkup([[
         InlineKeyboardButton("🎲 تاس بنداز!", callback_data=f"dd_roll_{game_id}")
     ]])
@@ -354,9 +338,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/gifts — راهنمای گیفت‌ها\n/giftbox — جعبه شانسی رایگان\n/equipgift gift_rose — نشان پروفایل\n"
         "/unequipgift — برداشتن نشان\n/missions — مأموریت‌ها\n/missionclaim — جایزه مأموریت\n"
         "/league — لیگ من\n/room — اتاق بازیکن\n/team — تیم‌ها\n/teamjoin نام — عضویت در تیم\n"
-        "/teamleave — خروج از تیم\n/teamtop — رتبه‌بندی تیم‌ها\n"
-        "/pet — دیدن پت\n/petname اسم — تغییر اسم پت\n/petfeed — غذا و ۱۰ XP رایگان روزانه\n"
-        "/cardpack — بسته کارت رایگان روزانه\n/cards — کلکسیون کارت‌ها\n/equipcard شناسه — نمایش کارت در پروفایل\n\n"
+        "/teamleave — خروج از تیم\n/teamtop — رتبه‌بندی تیم‌ها\n\n"
         "برای انتقال: روی پیام طرف ریپلای کن و بنویس /pay 20\n"
         "پوینت‌ها فقط امتیاز مجازی و سرگرمی هستند."
     )
@@ -482,18 +464,14 @@ async def profile_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ensure_player(chat_id, user)
     with db() as conn:
         row = conn.execute(
-            "SELECT equipped_title, equipped_gift, equipped_card FROM player_settings WHERE chat_id=? AND user_id=?",
+            "SELECT equipped_title, equipped_gift FROM player_settings WHERE chat_id=? AND user_id=?",
             (chat_id, user.id)
         ).fetchone()
-        pet = conn.execute("SELECT pet_name,pet_xp FROM pets WHERE chat_id=? AND user_id=?", (chat_id,user.id)).fetchone()
     title = SHOP_ITEMS.get(row[0], ("", 0, ""))[0] if row and row[0] else "بدون عنوان"
-    gift = SHOP_ITEMS.get(row[1], ("", 0, ""))[0] if row and row[1] else "بدون نشان"
-    card = CARD_POOL.get(row[2], ("", ""))[0] if row and len(row)>2 and row[2] else "بدون کارت فعال"
-    pet_line = f"🐈 پت: {pet[0]} | سطح {pet[1] // 50 + 1}" if pet else "🐈 پت: هنوز انتخاب نشده؛ /pet"
+    gift = SHOP_ITEMS.get(row[1], ("", 0, ""))[0] if row and len(row)>1 and row[1] else "بدون نشان"
     await update.message.reply_text(
         f"👤 پروفایل {user.first_name}\n🏅 موجودی: {get_points(chat_id, user.id)} پوینت\n"
-        f"✨ عنوان: {title}\n🎁 نشان کنار نام: {gift}\n{pet_line}\n🃏 کارت فعال: {card}\n\n"
-        "برای کلکسیون کارت‌ها /cards را بزن."
+        f"✨ عنوان: {title}\n🎁 نشان کنار نام: {gift}\n\nبرای دیدن کلکسیون /inventory را بزن."
     )
 
 async def gift_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -524,7 +502,20 @@ async def gift_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def equip_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
     if not context.args or context.args[0] not in SHOP_ITEMS or SHOP_ITEMS[context.args[0]][2] != "title":
-        await update.message.reply_text("برای فعال کردن عنوان بنویس: /equip title_pro")GIFT_GUIDE = (
+        await update.message.reply_text("برای فعال کردن عنوان بنویس: /equip title_pro")
+        return
+    item_id = context.args[0]
+    with db() as conn:
+        row = conn.execute("SELECT quantity FROM inventory WHERE chat_id=? AND user_id=? AND item_id=?", (chat_id, user.id, item_id)).fetchone()
+        if not row or row[0] < 1:
+            await update.message.reply_text("❌ این عنوان را نداری؛ اول از /shop بخر.")
+            return
+        conn.execute("INSERT INTO player_settings(chat_id,user_id,equipped_title) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET equipped_title=excluded.equipped_title", (chat_id, user.id, item_id))
+    await update.message.reply_text(f"✨ عنوان فعال شد: {SHOP_ITEMS[item_id][0]}")
+
+
+
+GIFT_GUIDE = (
     "🎁 <b>گیفت‌های CAT POINT</b>\n"
     "🌹 گل رز — ۴۰ پوینت\n💖 قلب درخشان — ۶۰ پوینت\n"
     "⭐ ستاره جادویی — ۸۰ پوینت\n🧸 خرس کوچولو — ۱۲۰ پوینت\n"
@@ -575,57 +566,60 @@ async def giftbox_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def equipgift_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
-    if not context.args or context.args[0] not in SHOP_ITEMS or SHOP_ITEMS[context.args[0]][2] != "gift":
-        await update.message.reply_text("نمونه: /equipgift gift_rose")
+    if not context.args:
+        await update.message.reply_text("شناسه گیفت رو وارد کن؛ مثال: /equipgift gift_rose")
         return
     item_id = context.args[0]
+    if item_id not in SHOP_ITEMS or SHOP_ITEMS[item_id][2] != "gift":
+        await update.message.reply_text("این شناسه، گیفت قابل نمایش نیست. از /gifts راهنما بگیر.")
+        return
     with db() as conn:
         row = conn.execute(
             "SELECT quantity FROM inventory WHERE chat_id=? AND user_id=? AND item_id=?",
             (chat_id, user.id, item_id)
         ).fetchone()
         if not row or row[0] < 1:
-            await update.message.reply_text("❌ این گیفت را نداری.")
+            await update.message.reply_text("این گیفت رو توی کلکسیونت نداری؛ اول /giftbox رو امتحان کن.")
             return
         conn.execute(
             "INSERT INTO player_settings(chat_id,user_id,equipped_gift) VALUES(?,?,?) "
             "ON CONFLICT(chat_id,user_id) DO UPDATE SET equipped_gift=excluded.equipped_gift",
             (chat_id, user.id, item_id)
         )
-    await update.message.reply_text(f"🎁 نشان پروفایلت فعال شد: {SHOP_ITEMS[item_id][0]}")
+    await update.message.reply_text(f"✨ نشان پروفایلت تغییر کرد: {SHOP_ITEMS[item_id][0]}\nبا /profile ببینش!")
 
 
 async def unequipgift_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
     with db() as conn:
         conn.execute(
-            "UPDATE player_settings SET equipped_gift=NULL WHERE chat_id=? AND user_id=?",
-            (update.effective_chat.id, update.effective_user.id)
+            "INSERT INTO player_settings(chat_id,user_id,equipped_gift) VALUES(?,?,NULL) "
+            "ON CONFLICT(chat_id,user_id) DO UPDATE SET equipped_gift=NULL",
+            (chat_id, user.id)
         )
-    await update.message.reply_text("نشان گیفت از پروفایلت برداشته شد.")
-
+    await update.message.reply_text("✅ نشان گیفت از پروفایلت برداشته شد.")
 
 async def missions_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "🎯 مأموریت‌های روزانه CAT POINT\n"
-        "۱. یک بازی انجام بده.\n"
-        "۲. موجودی خودت را بررسی کن.\n"
-        "۳. به یکی از دوستانت گیفت بده.\n\n"
-        "برای دریافت جایزه روزانه مأموریت: /missionclaim"
+        "🎯 <b>مأموریت‌های روزانه</b>\n"
+        "۱) یک بازی انجام بده.\n۲) موجودی‌ات را بررسی کن.\n۳) به یک دوست گیفت بفرست.\n\n"
+        "🎁 جایزه تکمیل مأموریت روزانه: ۳۰ پوینت\n"
+        "برای دریافت جایزه بنویس: /missionclaim\n"
+        "این جایزه روزی یک بار قابل دریافت است.",
+        parse_mode="HTML"
     )
-
 
 async def mission_claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
     ensure_player(chat_id, user)
     today = datetime.now(timezone.utc).date().isoformat()
     with db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        claimed = conn.execute(
+        row = conn.execute(
             "SELECT 1 FROM mission_claims WHERE chat_id=? AND user_id=? AND claim_date=?",
             (chat_id, user.id, today)
         ).fetchone()
-        if claimed:
-            await update.message.reply_text("🎯 جایزه مأموریت امروزت را قبلاً گرفتی.")
+        if row:
+            await update.message.reply_text("🎯 جایزه مأموریت امروزت را قبلاً گرفتی؛ فردا دوباره بیا!")
             return
         conn.execute(
             "INSERT INTO mission_claims(chat_id,user_id,claim_date) VALUES(?,?,?)",
@@ -635,142 +629,148 @@ async def mission_claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "UPDATE players SET points=points+30 WHERE chat_id=? AND user_id=?",
             (chat_id, user.id)
         )
-    await update.message.reply_text("🎉 مأموریت روزانه انجام شد! ۳۰ پوینت گرفتی.")
-
+    await update.message.reply_text("🎉 ۳۰ پوینت جایزه مأموریت روزانه گرفتی!")
 
 def league_for(points):
-    if points >= 2000:
-        return "💎 الماس"
-    if points >= 1000:
-        return "🏆 طلایی"
-    if points >= 500:
-        return "🥈 نقره‌ای"
-    if points >= 200:
-        return "🥉 برنزی"
-    return "🐾 تازه‌وارد"
-
+    if points >= 2000: return "💎 لیگ الماس"
+    if points >= 1000: return "👑 لیگ پلاتین"
+    if points >= 500: return "🥇 لیگ طلا"
+    if points >= 200: return "🥈 لیگ نقره"
+    return "🥉 لیگ برنز"
 
 async def league_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
     ensure_player(chat_id, user)
     points = get_points(chat_id, user.id)
     await update.message.reply_text(
-        f"🏆 لیگ تو: {league_for(points)}\n💰 امتیاز: {points}"
+        f"🏆 لیگ تو: {league_for(points)}\n💰 امتیاز فعلی: {points}\n"
+        "برنز: ۰ | نقره: ۲۰۰ | طلا: ۵۰۰ | پلاتین: ۱۰۰۰ | الماس: ۲۰۰۰"
     )
-
 
 async def room_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
     ensure_player(chat_id, user)
+    points = get_points(chat_id, user.id)
     with db() as conn:
-        row = conn.execute(
-            "SELECT first_name, points FROM players WHERE chat_id=? AND user_id=?",
+        title = conn.execute(
+            "SELECT equipped_title, equipped_gift FROM player_settings WHERE chat_id=? AND user_id=?",
             (chat_id, user.id)
         ).fetchone()
+        items = conn.execute(
+            "SELECT item_id, quantity FROM inventory WHERE chat_id=? AND user_id=? AND quantity>0",
+            (chat_id, user.id)
+        ).fetchall()
+        team = conn.execute(
+            "SELECT t.name FROM teams t JOIN team_members m ON m.team_id=t.id "
+            "WHERE m.chat_id=? AND m.user_id=?",
+            (chat_id, user.id)
+        ).fetchone()
+    title_name = SHOP_ITEMS.get(title[0], ("بدون عنوان",0,""))[0] if title and title[0] else "بدون عنوان"
+    gift_name = SHOP_ITEMS.get(title[1], ("بدون نشان",0,""))[0] if title and len(title)>1 and title[1] else "بدون نشان"
+    item_lines = [f"• {SHOP_ITEMS.get(i,(i,0,''))[0]} × {q}" for i,q in items] or ["• هنوز آیتمی نداری"]
     await update.message.reply_text(
-        f"🏠 اتاق بازیکن: {row[0]}\n"
-        f"🏅 {row[1]} پوینت\n"
-        f"🏆 لیگ: {league_for(row[1])}\n"
-        "برای دیدن پروفایل: /profile"
+        f"🏠 <b>اتاق بازیکن: {user.first_name}</b>\n"
+        f"🏅 {points} پوینت | {league_for(points)}\n✨ عنوان: {title_name}\n🎁 نشان کنار نام: {gift_name}\n"
+        f"⚔️ تیم: {team[0] if team else 'بدون تیم'}\n\n🎒 کلکسیون:\n" + "\n".join(item_lines),
+        parse_mode="HTML"
     )
-
 
 async def team_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
+    ensure_player(chat_id, user)
     if not context.args:
-        await update.message.reply_text(
-            "برای ساخت تیم بنویس: /team نام_تیم\n"
-            "برای دیدن تیم خودت هم /team را بدون نام بزن."
-        )
         with db() as conn:
             row = conn.execute(
-                "SELECT t.name FROM teams t JOIN team_members m ON t.id=m.team_id "
+                "SELECT t.name, t.captain_id FROM teams t JOIN team_members m ON m.team_id=t.id "
                 "WHERE m.chat_id=? AND m.user_id=?",
                 (chat_id, user.id)
             ).fetchone()
+            teams = conn.execute(
+                "SELECT t.name, COUNT(m.user_id) FROM teams t LEFT JOIN team_members m "
+                "ON m.team_id=t.id AND m.chat_id=t.chat_id WHERE t.chat_id=? GROUP BY t.id ORDER BY COUNT(m.user_id) DESC",
+                (chat_id,)
+            ).fetchall()
         if row:
-            await update.message.reply_text(f"⚔️ تیم تو: {row[0]}")
+            status = f"تیم فعلی تو: {row[0]}"
+        else:
+            status = "هنوز عضو تیمی نیستی."
+        listing = "\n".join(f"• {name} ({count} عضو)" for name,count in teams) or "هنوز تیمی ساخته نشده."
+        await update.message.reply_text(
+            "⚔️ <b>تیم‌های CAT POINT</b>\n" + status +
+            "\n\nتیم بساز: /team نام_تیم\nعضویت: /teamjoin نام_تیم\n\n" + listing,
+            parse_mode="HTML"
+        )
         return
     name = " ".join(context.args).strip()[:30]
     with db() as conn:
         existing = conn.execute(
-            "SELECT team_id FROM team_members WHERE chat_id=? AND user_id=?",
-            (chat_id, user.id)
+            "SELECT 1 FROM team_members WHERE chat_id=? AND user_id=?", (chat_id,user.id)
         ).fetchone()
         if existing:
-            await update.message.reply_text("اول از تیم فعلی خارج شو: /teamleave")
+            await update.message.reply_text("اول باید از تیم فعلی خارج شوی؛ فعلاً هر نفر فقط عضو یک تیم می‌تواند باشد.")
             return
         try:
             cur = conn.execute(
-                "INSERT INTO teams(chat_id,name,captain_id) VALUES(?,?,?)",
-                (chat_id, name, user.id)
+                "INSERT INTO teams(chat_id,name,captain_id) VALUES(?,?,?)", (chat_id,name,user.id)
             )
         except sqlite3.IntegrityError:
-            await update.message.reply_text("این نام تیم قبلاً استفاده شده.")
+            await update.message.reply_text("این اسم تیم قبلاً استفاده شده؛ یک اسم دیگر انتخاب کن.")
             return
-        team_id = cur.lastrowid
         conn.execute(
             "INSERT INTO team_members(chat_id,user_id,team_id) VALUES(?,?,?)",
-            (chat_id, user.id, team_id)
+            (chat_id,user.id,cur.lastrowid)
         )
-    await update.message.reply_text(f"⚔️ تیم «{name}» ساخته شد!")
-
+    await update.message.reply_text(f"⚔️ تیم «{name}» ساخته شد! برای دعوت دوستان، اسم تیم را به آن‌ها بده.")
 
 async def teamjoin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
     if not context.args:
-        await update.message.reply_text("نمونه: /teamjoin گربه_ها")
+        await update.message.reply_text("مثال: /teamjoin CAT")
         return
     name = " ".join(context.args).strip()
     with db() as conn:
+        member = conn.execute(
+            "SELECT 1 FROM team_members WHERE chat_id=? AND user_id=?", (chat_id,user.id)
+        ).fetchone()
         team = conn.execute(
-            "SELECT id FROM teams WHERE chat_id=? AND name=?",
-            (chat_id, name)
+            "SELECT id FROM teams WHERE chat_id=? AND name=?", (chat_id,name)
         ).fetchone()
-        if not team:
-            await update.message.reply_text("چنین تیمی پیدا نشد.")
-            return
-        existing = conn.execute(
-            "SELECT 1 FROM team_members WHERE chat_id=? AND user_id=?",
-            (chat_id, user.id)
-        ).fetchone()
-        if existing:
+        if member:
             await update.message.reply_text("تو از قبل عضو یک تیم هستی.")
+            return
+        if not team:
+            await update.message.reply_text("این تیم پیدا نشد.")
             return
         conn.execute(
             "INSERT INTO team_members(chat_id,user_id,team_id) VALUES(?,?,?)",
-            (chat_id, user.id, team[0])
+            (chat_id,user.id,team[0])
         )
-    await update.message.reply_text(f"⚔️ به تیم «{name}» پیوستی!")
-
+    await update.message.reply_text(f"✅ به تیم «{name}» پیوستی!")
 
 async def teamleave_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
     with db() as conn:
-        conn.execute(
-            "DELETE FROM team_members WHERE chat_id=? AND user_id=?",
-            (update.effective_chat.id, update.effective_user.id)
-        )
-    await update.message.reply_text("از تیم خارج شدی.")
-
+        conn.execute("DELETE FROM team_members WHERE chat_id=? AND user_id=?", (chat_id,user.id))
+    await update.message.reply_text("از تیم خارج شدی. هر وقت خواستی می‌تونی به تیم دیگری بپیوندی.")
 
 async def teamtop_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     with db() as conn:
         rows = conn.execute(
-            "SELECT t.name, COUNT(m.user_id) AS members, "
-            "COALESCE(SUM(p.points),0) AS total "
-            "FROM teams t LEFT JOIN team_members m ON t.id=m.team_id "
+            "SELECT t.name, COALESCE(SUM(p.points),0) AS total, COUNT(m.user_id) "
+            "FROM teams t LEFT JOIN team_members m ON m.team_id=t.id AND m.chat_id=t.chat_id "
             "LEFT JOIN players p ON p.chat_id=m.chat_id AND p.user_id=m.user_id "
-            "WHERE t.chat_id=? GROUP BY t.id ORDER BY total DESC LIMIT 10",
-            (chat_id,)
+            "WHERE t.chat_id=? GROUP BY t.id ORDER BY total DESC LIMIT 10", (chat_id,)
         ).fetchall()
     if not rows:
-        await update.message.reply_text("هنوز تیمی ساخته نشده.")
+        await update.message.reply_text("هنوز تیمی ساخته نشده؛ با /team نام_تیم شروع کن.")
         return
-    lines = ["🏆 رتبه‌بندی تیم‌ها"]
-    for i, (name, members, total) in enumerate(rows, 1):
-        lines.append(f"{i}. {name} — {members} عضو — {total} پوینت")
-    await update.message.reply_text("\n".join(lines))
+    await update.message.reply_text(
+        "🏆 رتبه‌بندی تیم‌ها\n" + "\n".join(
+            f"{i}. {name} — {total} پوینت | {members} عضو"
+            for i,(name,total,members) in enumerate(rows,1)
+        )
+    )
 
 
 async def games(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -783,7 +783,194 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = query.message.chat
     user = query.from_user
     ensure_player(chat.id, user)
-    data = query.data        active_dd = context.chat_data.get("active_duel_dice")
+    data = query.data
+
+    if data == "gifts_help":
+        await query.edit_message_text(GIFT_GUIDE, parse_mode="HTML", reply_markup=main_menu())
+    elif data == "missions_help":
+        await query.edit_message_text(
+            "🎯 مأموریت روزانه: یک بازی انجام بده، موجودی‌ات را ببین و به دوستی گیفت بده.\n"
+            "برای دریافت پاداش ۳۰ پوینتی: /missionclaim",
+            reply_markup=main_menu()
+        )
+    elif data == "league_help":
+        pts = get_points(chat.id, user.id)
+        await query.edit_message_text(
+            f"🏆 لیگ تو: {league_for(pts)}\n💰 {pts} پوینت",
+            reply_markup=main_menu()
+        )
+    elif data == "teams_help":
+        await query.edit_message_text(
+            "⚔️ تیم‌سازی CAT POINT\n/team نام_تیم — ساخت تیم\n"
+            "/teamjoin نام_تیم — عضویت\n/teamleave — خروج\n/teamtop — رتبه تیم‌ها",
+            reply_markup=main_menu()
+        )
+    elif data == "home":
+        await query.edit_message_text("🐱 منوی CAT POINT", reply_markup=main_menu())
+    elif data == "balance":
+        await query.edit_message_text(
+            f"💰 موجودی {user.first_name}: {get_points(chat.id, user.id)} پوینت",
+            reply_markup=main_menu()
+        )
+    elif data == "payhelp":
+        await query.edit_message_text(
+            "🔁 **انتقال پوینت**\n"
+            "۱) روی پیام کسی که می‌خواهی برایش پوینت بفرستی ریپلای کن.\n"
+            "۲) بنویس: /pay 20\n"
+            "برای نمونه ۲۰ پوینت منتقل می‌شود.",
+            reply_markup=main_menu(),
+            parse_mode="Markdown"
+        )
+    elif data == "top":
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT first_name, points FROM players WHERE chat_id=? ORDER BY points DESC LIMIT 10",
+                (chat.id,)
+            ).fetchall()
+        text = "🏆 برترین‌های این گروه\n" + (
+            "\n".join(f"{i}. {n} — {p} پوینت" for i, (n, p) in enumerate(rows, 1))
+            if rows else "هنوز بازیکنی ثبت نشده."
+        )
+        await query.edit_message_text(text, reply_markup=main_menu())
+    elif data == "daily":
+        today = datetime.now(timezone.utc).date().isoformat()
+        with db() as conn:
+            row = conn.execute(
+                "SELECT last_daily FROM players WHERE chat_id=? AND user_id=?",
+                (chat.id, user.id)
+            ).fetchone()
+            if row and row[0] == today:
+                msg = "🎁 جایزه امروزت را قبلاً گرفتی."
+            else:
+                conn.execute(
+                    "UPDATE players SET points=points+50, last_daily=? WHERE chat_id=? AND user_id=?",
+                    (today, chat.id, user.id)
+                )
+                msg = "🎁 ۵۰ پوینت جایزه روزانه گرفتی!"
+        await query.edit_message_text(msg, reply_markup=main_menu())
+    elif data == "shop":
+        await query.edit_message_text("🛍 CAT SHOP\nآیتم دلخواهت رو انتخاب کن:", reply_markup=shop_keyboard())
+    elif data == "inventory":
+        await query.edit_message_text(inventory_text(chat.id, user.id), reply_markup=main_menu(), parse_mode="Markdown")
+    elif data == "profile":
+        with db() as conn:
+            row = conn.execute("SELECT equipped_title FROM player_settings WHERE chat_id=? AND user_id=?", (chat.id, user.id)).fetchone()
+        title = SHOP_ITEMS.get(row[0], ("", 0, ""))[0] if row and row[0] else "بدون عنوان"
+        await query.edit_message_text(f"👤 پروفایل {user.first_name}\n🏅 موجودی: {get_points(chat.id, user.id)} پوینت\n✨ عنوان فعال: {title}\n\nبرای آیتم‌ها کوله‌پشتی را باز کن.", reply_markup=main_menu())
+    elif data.startswith("buy_"):
+        item_id = data[4:]
+        if item_id not in SHOP_ITEMS:
+            await query.answer("این آیتم پیدا نشد.", show_alert=True)
+            return
+        item_name, price, _kind = SHOP_ITEMS[item_id]
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT points FROM players WHERE chat_id=? AND user_id=?", (chat.id, user.id)).fetchone()
+            if not row or row[0] < price:
+                conn.rollback()
+                await query.answer(f"پوینت کافی نداری؛ قیمت {price} پوینته.", show_alert=True)
+                return
+            conn.execute("UPDATE players SET points=points-? WHERE chat_id=? AND user_id=?", (price, chat.id, user.id))
+            conn.execute("INSERT INTO inventory(chat_id,user_id,item_id,quantity) VALUES(?,?,?,1) ON CONFLICT(chat_id,user_id,item_id) DO UPDATE SET quantity=quantity+1", (chat.id, user.id, item_id))
+        await query.edit_message_text(f"✅ خرید موفق!\n{item_name} به کوله‌پشتی‌ات اضافه شد.\n💰 هزینه: {price} پوینت\nموجودی جدید: {get_points(chat.id, user.id)} پوینت", reply_markup=shop_keyboard())
+    elif data == "games":
+        await query.edit_message_text("🎮 بازی‌ها:", reply_markup=games_menu())
+    elif data == "rps":
+        active = context.chat_data.get("active_rps")
+        if active:
+            await query.edit_message_text(
+                "⚠️ همین الان یک بازی سنگ‌کاغذقیچی در این گروه در جریانه.",
+                reply_markup=games_menu()
+            )
+            return
+        game_id = str(random.randint(100000, 999999))
+        context.chat_data["active_rps"] = {
+            "id": game_id,
+            "creator_id": user.id,
+            "creator_name": user.first_name,
+            "opponent_id": None,
+            "opponent_name": None,
+            "choices": {}
+        }
+        await query.edit_message_text(
+            f"✊ **چالش سنگ‌کاغذقیچی!**\\n"
+            f"👤 سازنده بازی: {user.first_name}\\n"
+            "برای شرکت، دکمه زیر را بزنید.\\n"
+            "🏆 جایزه برنده: ۲۰ پوینت",
+            reply_markup=rps_lobby_keyboard(game_id),
+            parse_mode="Markdown"
+        )
+    elif data.startswith("rjoin_"):
+        game_id = data.split("_", 1)[1]
+        game = context.chat_data.get("active_rps")
+        if not game or game["id"] != game_id:
+            await query.answer("این بازی دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id == game["creator_id"]:
+            await query.answer("نمی‌تونی با خودت بازی کنی!", show_alert=True)
+            return
+        if game["opponent_id"] is not None:
+            await query.answer("یک نفر قبلاً وارد این بازی شده.", show_alert=True)
+            return
+        game["opponent_id"] = user.id
+        game["opponent_name"] = user.first_name
+        game["choices"] = {}
+        await query.edit_message_text(
+            f"🎮 بازی شروع شد!\\n"
+            f"👤 بازیکن اول: {game['creator_name']}\\n"
+            f"👤 بازیکن دوم: {game['opponent_name']}\\n\\n"
+            "هر بازیکن انتخاب خودش را مخفیانه بزند. "
+            "نتیجه بعد از انتخاب هر دو اعلام می‌شود.",
+            reply_markup=rps_choice_keyboard(game_id)
+        )
+    elif data.startswith("rpick_"):
+        parts = data.split("_")
+        if len(parts) != 3:
+            return
+        game_id, choice = parts[1], parts[2]
+        game = context.chat_data.get("active_rps")
+        if not game or game["id"] != game_id or game["opponent_id"] is None:
+            await query.answer("این بازی دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id not in (game["creator_id"], game["opponent_id"]):
+            await query.answer("این بازی مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
+            return
+        if user.id in game["choices"]:
+            await query.answer("انتخابت قبلاً ثبت شده؛ منتظر حریف بمان.", show_alert=True)
+            return
+        game["choices"][user.id] = choice
+        await query.answer("انتخابت مخفیانه ثبت شد! 🔒")
+        if len(game["choices"]) < 2:
+            await query.edit_message_text(
+                f"✊ بازی بین {game['creator_name']} و {game['opponent_name']} در جریانه.\\n"
+                "🔒 انتخاب یک نفر ثبت شده؛ نفر دوم انتخابش را بزند.",
+                reply_markup=rps_choice_keyboard(game_id)
+            )
+            return
+        a = game["choices"][game["creator_id"]]
+        b = game["choices"][game["opponent_id"]]
+        names = {"rock": "سنگ ✊", "paper": "کاغذ ✋", "scissors": "قیچی ✌️"}
+        if a == b:
+            result = "🤝 بازی مساوی شد؛ هیچ‌کس پوینت از دست نداد."
+        elif (a, b) in [("rock", "scissors"), ("paper", "rock"), ("scissors", "paper")]:
+            change_points(chat.id, game["creator_id"], 20)
+            result = f"🏆 {game['creator_name']} برنده شد و ۲۰ پوینت جایزه گرفت!"
+        else:
+            change_points(chat.id, game["opponent_id"], 20)
+            result = f"🏆 {game['opponent_name']} برنده شد و ۲۰ پوینت جایزه گرفت!"
+        final_text = (
+            f"✊ نتیجه سنگ‌کاغذقیچی\\n"
+            f"👤 {game['creator_name']}: {names[a]}\\n"
+            f"👤 {game['opponent_name']}: {names[b]}\\n\\n"
+            f"{result}\\n"
+            "💰 بازنده هیچ پوینتی از دست نداد."
+        )
+        context.chat_data.pop("active_rps", None)
+        await query.edit_message_text(final_text, reply_markup=games_menu())
+    elif data == "tables":
+        active_rps = context.chat_data.get("active_rps")
+        active_xo = context.chat_data.get("active_xo")
+        active_dd = context.chat_data.get("active_duel_dice")
         active_dq = context.chat_data.get("active_duel_quiz")
         active_det = context.chat_data.get("active_detective")
         active_guess = context.chat_data.get("active_guess")
@@ -983,15 +1170,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if answer != 0:
             await query.answer("این گزینه درست نیست؛ دوباره فکر کن! 🔍", show_alert=True)
-        return
-    item_id = context.args[0]
-    with db() as conn:
-        row = conn.execute("SELECT quantity FROM inventory WHERE chat_id=? AND user_id=? AND item_id=?", (chat_id, user.id, item_id)).fetchone()
-        if not row or row[0] < 1:
-            await update.message.reply_text("❌ این عنوان را نداری؛ اول از /shop بخر.")
             return
-        conn.execute("INSERT INTO player_settings(chat_id,user_id,equipped_title) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET equipped_title=excluded.equipped_title", (chat_id, user.id, item_id))
-    await update.message.reply_text(f"✨ عنوان فعال شد: {SHOP_ITEMS[item_id][0]}")        game["finished"] = True
+        game["finished"] = True
         change_points(chat.id, user.id, 20)
         winner_name = game["n1"] if user.id == game["p1"] else game["n2"]
         context.chat_data.pop("active_detective", None)
@@ -1110,7 +1290,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.answer("این رقابت دیگر فعال نیست.", show_alert=True)
             return
         if user.id not in (game["p1"], game["p2"]):
-            await query.answer("این رقابت مخصوص دو بازیکن است.", show_alert=True)
+            await query.answer("این رقابت مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
             return
         change_points(chat.id, user.id, 20)
         context.chat_data.pop("active_speed", None)
@@ -1129,8 +1309,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "turn": "X", "finished": False
         }
         await query.edit_message_text(
-            f"⭕ میز دوز ساخته شد!\n👤 سازنده: {user.first_name}\n"
-            "بازیکن دوم برای پیوستن دکمه زیر را بزند.\n"
+            f"⭕ میز دوز ساخته شد!\\n👤 سازنده: {user.first_name}\\n"
+            "بازیکن دوم برای پیوستن دکمه زیر را بزند.\\n"
             "🏆 بازی دوستانه است؛ بدون شرط و بدون کم شدن پوینت.",
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("🙋 پیوستن به میز دوز", callback_data=f"xo_join_{game_id}")
@@ -1183,16 +1363,17 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             winner_name = game["x_name"] if mark == "X" else game["o_name"]
             change_points(chat.id, winner_id, 20)
             result = f"🏆 {winner_name} برنده دوز شد و ۲۰ پوینت جایزه گرفت!"
+            # Free reward only: no entry fee and no points are deducted.
             context.chat_data.pop("active_xo", None)
             await query.edit_message_text(
-                f"{xo_board_text(game)}\n\n{result}\n🤝 بازی دوستانه بود.",
+                f"{xo_board_text(game)}\\n\\n{result}\\n🤝 بازی دوستانه بود.",
                 reply_markup=xo_keyboard(game_id, game["board"], finished=True)
             )
             return
         if all(game["board"]):
             context.chat_data.pop("active_xo", None)
             await query.edit_message_text(
-                f"⭕ بازی مساوی شد!\n{game['x_name']} و {game['o_name']} مساوی کردند.",
+                f"⭕ بازی مساوی شد!\\n{game['x_name']} و {game['o_name']} مساوی کردند.",
                 reply_markup=xo_keyboard(game_id, game["board"], finished=True)
             )
             return
@@ -1235,6 +1416,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("quiz_answer", None)
         await query.edit_message_text(msg, reply_markup=games_menu())
     elif data == "chest":
+        # Free daily chest; no entry fee and no points are risked.
         today = datetime.now(timezone.utc).date().isoformat()
         key = f"chest_{chat.id}_{user.id}"
         if context.user_data.get(key) == today:
@@ -1246,108 +1428,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             msg = f"🎉 صندوق رایگان باز شد و {reward} پوینت گرفتی!"
         await query.edit_message_text(msg, reply_markup=games_menu())
 
-
-CARD_POOL = {
-    "cat_ninja": ("🥷 گربه نینجا", "معمولی"),
-    "cat_king": ("👑 گربه پادشاه", "کمیاب"),
-    "space_cat": ("🚀 گربه فضایی", "کمیاب"),
-    "dragon_cat": ("🐉 گربه اژدهایی", "حماسی"),
-    "ghost_cat": ("👻 گربه شبح", "معمولی"),
-    "gold_cat": ("🌟 گربه طلایی", "افسانه‌ای"),
-    "ice_cat": ("❄️ گربه یخی", "حماسی"),
-    "pixel_cat": ("👾 گربه پیکسلی", "معمولی"),
-}async def pet_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id, user = update.effective_chat.id, update.effective_user
-    ensure_player(chat_id, user)
-    with db() as conn:
-        conn.execute("INSERT OR IGNORE INTO pets(chat_id,user_id) VALUES(?,?)", (chat_id,user.id))
-        pet = conn.execute("SELECT pet_name,pet_xp FROM pets WHERE chat_id=? AND user_id=?", (chat_id,user.id)).fetchone()
-    name, xp = pet
-    level = xp // 50 + 1
-    progress = xp % 50
-    await update.message.reply_text(
-        f"🐈 پت اختصاصی تو\nاسم: {name}\nسطح: {level}\nXP: {xp}\nپیشرفت سطح بعد: {progress}/50\n\n"
-        "برای تغییر اسم: /petname اسم جدید\nبرای غذا و XP رایگان: /petfeed"
-    )
-
-async def petname_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id, user = update.effective_chat.id, update.effective_user
-    ensure_player(chat_id, user)
-    name = " ".join(context.args).strip()
-    if not name or len(name) > 20:
-        await update.message.reply_text("اسم پت باید بین ۱ تا ۲۰ کاراکتر باشد. نمونه: /petname میمی")
-        return
-    with db() as conn:
-        conn.execute("INSERT OR IGNORE INTO pets(chat_id,user_id) VALUES(?,?)", (chat_id,user.id))
-        conn.execute("UPDATE pets SET pet_name=? WHERE chat_id=? AND user_id=?", (name,chat_id,user.id))
-    await update.message.reply_text(f"🐈 اسم پتت شد: {name}")
-
-async def petfeed_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id, user = update.effective_chat.id, update.effective_user
-    ensure_player(chat_id, user)
-    today = datetime.now(timezone.utc).date().isoformat()
-    with db() as conn:
-        conn.execute("INSERT OR IGNORE INTO pets(chat_id,user_id) VALUES(?,?)", (chat_id,user.id))
-        row = conn.execute("SELECT fed_date,pet_name,pet_xp FROM pets WHERE chat_id=? AND user_id=?", (chat_id,user.id)).fetchone()
-        if row[0] == today:
-            await update.message.reply_text("🍎 امروز به پتت غذا دادی! فردا دوباره می‌تونی ۱۰ XP بگیری.")
-            return
-        conn.execute("UPDATE pets SET pet_xp=pet_xp+10,fed_date=? WHERE chat_id=? AND user_id=?", (today,chat_id,user.id))
-        new_xp = row[2] + 10
-    old_level, new_level = row[2] // 50 + 1, new_xp // 50 + 1
-    msg = f"🍎 {row[1]} غذا خورد و ۱۰ XP گرفت!\nسطح فعلی: {new_level}"
-    if new_level > old_level:
-        msg += "\n🎉 پتت یک سطح ارتقا پیدا کرد!"
-    await update.message.reply_text(msg)
-
-async def cardpack_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id, user = update.effective_chat.id, update.effective_user
-    ensure_player(chat_id, user)
-    today = datetime.now(timezone.utc).date().isoformat()
-    with db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        claimed = conn.execute("SELECT 1 FROM cardpack_claims WHERE chat_id=? AND user_id=? AND claim_date=?", (chat_id,user.id,today)).fetchone()
-        if claimed:
-            await update.message.reply_text("🃏 بسته کارت رایگان امروزت رو گرفتی؛ فردا دوباره بیا!")
-            return
-        card_id = random.choices(
-            ["cat_ninja","cat_king","space_cat","dragon_cat","ghost_cat","gold_cat","ice_cat","pixel_cat"],
-            weights=[25,15,15,7,18,3,7,10], k=1
-        )[0]
-        conn.execute("INSERT INTO cardpack_claims(chat_id,user_id,claim_date) VALUES(?,?,?)", (chat_id,user.id,today))
-        conn.execute("INSERT INTO cards(chat_id,user_id,card_id,quantity) VALUES(?,?,?,1) ON CONFLICT(chat_id,user_id,card_id) DO UPDATE SET quantity=quantity+1", (chat_id,user.id,card_id))
-    label, rarity = CARD_POOL[card_id]
-    await update.message.reply_text(f"🎁 بسته رایگان باز شد!\n\n🃏 {label}\nدرجه کمیابی: {rarity}\nبرای دیدن کارت‌ها /cards")
-
-async def cards_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id, user = update.effective_chat.id, update.effective_user
-    ensure_player(chat_id,user)
-    with db() as conn:
-        rows = conn.execute("SELECT card_id,quantity FROM cards WHERE chat_id=? AND user_id=? AND quantity>0 ORDER BY card_id", (chat_id,user.id)).fetchall()
-    if not rows:
-        await update.message.reply_text("🃏 هنوز کارتی نداری. بسته رایگان روزانه: /cardpack")
-        return
-    lines = ["🃏 کلکسیون کارت‌های تو:"]
-    for cid, qty in rows:
-        label, rarity = CARD_POOL.get(cid,(cid,"نامشخص"))
-        lines.append(f"• {label} ×{qty} — {rarity} — شناسه: {cid}")
-    lines.append("\nبرای نمایش کارت در پروفایل: /equipcard شناسه")
-    await update.message.reply_text("\n".join(lines))
-
-async def equipcard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id, user = update.effective_chat.id, update.effective_user
-    ensure_player(chat_id,user)
-    if not context.args or context.args[0] not in CARD_POOL:
-        await update.message.reply_text("شناسه کارت را وارد کن. شناسه‌ها در /cards دیده می‌شوند.")
-        return
-    cid = context.args[0]
-    with db() as conn:
-        owned = conn.execute("SELECT quantity FROM cards WHERE chat_id=? AND user_id=? AND card_id=?", (chat_id,user.id,cid)).fetchone()
-        if not owned or owned[0] < 1:
-            await update.message.reply_text("این کارت در کلکسیونت نیست؛ اول /cardpack را امتحان کن.")
-            return
-        conn.execute("INSERT INTO player_settings(chat_id,user_id,equipped_card) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET equipped_card=excluded.equipped_card", (chat_id,user.id,cid))
-    await update.message.reply_text(f"✨ کارت {CARD_POOL[cid][0]} روی پروفایلت فعال شد!")
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     log.exception("Unhandled error: %s", context.error)
@@ -1383,12 +1463,6 @@ def main():
     app.add_handler(CommandHandler("teamjoin", teamjoin_cmd))
     app.add_handler(CommandHandler("teamleave", teamleave_cmd))
     app.add_handler(CommandHandler("teamtop", teamtop_cmd))
-    app.add_handler(CommandHandler("pet", pet_cmd))
-    app.add_handler(CommandHandler("petname", petname_cmd))
-    app.add_handler(CommandHandler("petfeed", petfeed_cmd))
-    app.add_handler(CommandHandler("cardpack", cardpack_cmd))
-    app.add_handler(CommandHandler("cards", cards_cmd))
-    app.add_handler(CommandHandler("equipcard", equipcard_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_error_handler(error_handler)
     log.info("CAT POINT is starting...")
