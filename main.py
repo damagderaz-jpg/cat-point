@@ -105,7 +105,11 @@ def games_menu():
             InlineKeyboardButton("🧠 سؤال اطلاعات عمومی", callback_data="quiz"),
             InlineKeyboardButton("🗝 صندوق رایگان", callback_data="chest")
         ],
-        [InlineKeyboardButton("⭕ دوز دونفره", callback_data="xo_create")],
+        [InlineKeyboardButton("🔢 حدس عدد دونفره", callback_data="guess_create")],
+        [InlineKeyboardButton("⚡ سرعت عمل دونفره", callback_data="speed_create")],
+        [InlineKeyboardButton("🎲 دوئل تاس دونفره", callback_data="duel_dice_create")],
+        [InlineKeyboardButton("🧠 مسابقه اطلاعات دونفره", callback_data="duel_quiz_create")],
+        [InlineKeyboardButton("🕵️ کارآگاه دونفره", callback_data="detective_create")],
         [InlineKeyboardButton("🪑 میزهای بازی گروه", callback_data="tables")],
         [InlineKeyboardButton("⬅️ منوی اصلی", callback_data="home")]
     ])
@@ -122,6 +126,41 @@ def rps_choice_keyboard(game_id):
         InlineKeyboardButton("✋ کاغذ", callback_data=f"rpick_{game_id}_paper"),
         InlineKeyboardButton("✌️ قیچی", callback_data=f"rpick_{game_id}_scissors")
     ]])
+
+
+def duel_lobby_keyboard(prefix, game_id):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🙋 پیوستن به میز", callback_data=f"{prefix}_join_{game_id}")
+    ]])
+
+def duel_roll_keyboard(game_id):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🎲 تاس بنداز!", callback_data=f"dd_roll_{game_id}")
+    ]])
+
+def duel_quiz_keyboard(game_id):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🌍 زمین", callback_data=f"dq_answer_{game_id}_0"),
+         InlineKeyboardButton("🪐 مشتری", callback_data=f"dq_answer_{game_id}_1"),
+         InlineKeyboardButton("🌙 ماه", callback_data=f"dq_answer_{game_id}_2")]
+    ])
+
+def detective_keyboard(game_id):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🎹 پیانو", callback_data=f"det_answer_{game_id}_0"),
+         InlineKeyboardButton("🔐 گاوصندوق", callback_data=f"det_answer_{game_id}_1")],
+        [InlineKeyboardButton("⌨️ کیبورد", callback_data=f"det_answer_{game_id}_2")]
+    ])
+
+
+def guess_number_keyboard(game_id):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(str(n), callback_data=f"gn_pick_{game_id}_{n}") for n in range(1, 6)]
+    ])
+
+
+def speed_keyboard(game_id):
+    return InlineKeyboardMarkup([[InlineKeyboardButton("⚡ همین الان بزن!", callback_data=f"sp_hit_{game_id}")]])
 
 
 def xo_keyboard(game_id, board, finished=False):
@@ -442,16 +481,333 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "tables":
         active_rps = context.chat_data.get("active_rps")
         active_xo = context.chat_data.get("active_xo")
+        active_dd = context.chat_data.get("active_duel_dice")
+        active_dq = context.chat_data.get("active_duel_quiz")
+        active_det = context.chat_data.get("active_detective")
+        active_guess = context.chat_data.get("active_guess")
+        active_speed = context.chat_data.get("active_speed")
         status = []
         if active_rps:
             status.append("✊ یک میز سنگ‌کاغذقیچی در انتظار بازیکن دوم است.")
         if active_xo:
             status.append("⭕ یک میز دوز در حال بازی است.")
+        if active_dd:
+            status.append("🎲 یک میز دوئل تاس فعال است.")
+        if active_dq:
+            status.append("🧠 یک میز مسابقه اطلاعات فعال است.")
+        if active_det:
+            status.append("🕵️ یک میز کارآگاه دونفره فعال است.")
+        if active_guess:
+            status.append("🔢 یک میز حدس عدد دونفره فعال است.")
+        if active_speed:
+            status.append("⚡ یک میز سرعت عمل دونفره فعال است.")
         if not status:
             status.append("هنوز میزی فعال نیست. از منوی بازی‌ها یک میز جدید بساز!")
         await query.edit_message_text(
             "🪑 میزهای بازی این گروه\\n\\n" + "\\n".join(status),
             reply_markup=games_menu()
+        )
+    elif data == "duel_dice_create":
+        if context.chat_data.get("active_duel_dice"):
+            await query.answer("یک میز دوئل تاس از قبل فعال است.", show_alert=True)
+            return
+        game_id = str(random.randint(100000, 999999))
+        context.chat_data["active_duel_dice"] = {
+            "id": game_id, "p1": user.id, "n1": user.first_name,
+            "p2": None, "n2": None, "rolls": {}
+        }
+        await query.edit_message_text(
+            f"🎲 میز دوئل تاس ساخته شد!\\n👤 سازنده: {user.first_name}\\n"
+            "بازیکن دوم برای پیوستن دکمه زیر را بزند.\\n"
+            "هر دو بازیکن تاس می‌اندازند؛ عدد بالاتر برنده ۲۰ پوینت جایزه می‌شود.",
+            reply_markup=duel_lobby_keyboard("dd", game_id)
+        )
+    elif data.startswith("dd_join_"):
+        game_id = data.split("_", 2)[2]
+        game = context.chat_data.get("active_duel_dice")
+        if not game or game["id"] != game_id:
+            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id == game["p1"]:
+            await query.answer("نمی‌تونی با خودت بازی کنی.", show_alert=True)
+            return
+        if game["p2"] is not None:
+            await query.answer("این میز پر شده.", show_alert=True)
+            return
+        game["p2"], game["n2"] = user.id, user.first_name
+        await query.edit_message_text(
+            f"🎲 دوئل شروع شد!\\n👤 {game['n1']} در برابر {game['n2']}\\n"
+            "هر بازیکن دکمه تاس را فقط یک بار بزند.",
+            reply_markup=duel_roll_keyboard(game_id)
+        )
+    elif data.startswith("dd_roll_"):
+        game_id = data.split("_", 2)[2]
+        game = context.chat_data.get("active_duel_dice")
+        if not game or game["id"] != game_id or game["p2"] is None:
+            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id not in (game["p1"], game["p2"]):
+            await query.answer("این دوئل مخصوص دو بازیکن است.", show_alert=True)
+            return
+        if user.id in game["rolls"]:
+            await query.answer("تاس تو قبلاً ثبت شده؛ منتظر حریف بمان.", show_alert=True)
+            return
+        game["rolls"][user.id] = random.randint(1, 6)
+        await query.answer("تاس تو ثبت شد! 🎲")
+        if len(game["rolls"]) < 2:
+            await query.edit_message_text(
+                f"🎲 دوئل {game['n1']} و {game['n2']} در جریانه.\\n"
+                "یک تاس ثبت شده؛ منتظر بازیکن دوم هستیم.",
+                reply_markup=duel_roll_keyboard(game_id)
+            )
+            return
+        r1, r2 = game["rolls"][game["p1"]], game["rolls"][game["p2"]]
+        if r1 > r2:
+            change_points(chat.id, game["p1"], 20)
+            result = f"🏆 {game['n1']} برنده شد و ۲۰ پوینت جایزه گرفت!"
+        elif r2 > r1:
+            change_points(chat.id, game["p2"], 20)
+            result = f"🏆 {game['n2']} برنده شد و ۲۰ پوینت جایزه گرفت!"
+        else:
+            result = "🤝 مساوی شد؛ هر دو عدد یکسان آوردید."
+        context.chat_data.pop("active_duel_dice", None)
+        await query.edit_message_text(
+            f"🎲 نتیجه دوئل تاس\\n{game['n1']}: {r1}\\n{game['n2']}: {r2}\\n\\n"
+            f"{result}\\nهیچ پوینتی از بازنده کم نشد.",
+            reply_markup=games_menu()
+        )
+    elif data == "duel_quiz_create":
+        if context.chat_data.get("active_duel_quiz"):
+            await query.answer("یک میز مسابقه اطلاعات از قبل فعال است.", show_alert=True)
+            return
+        game_id = str(random.randint(100000, 999999))
+        context.chat_data["active_duel_quiz"] = {
+            "id": game_id, "p1": user.id, "n1": user.first_name,
+            "p2": None, "n2": None, "finished": False
+        }
+        await query.edit_message_text(
+            f"🧠 میز مسابقه اطلاعات ساخته شد!\\n👤 سازنده: {user.first_name}\\n"
+            "بازیکن دوم برای پیوستن دکمه زیر را بزند.",
+            reply_markup=duel_lobby_keyboard("dq", game_id)
+        )
+    elif data.startswith("dq_join_"):
+        game_id = data.split("_", 2)[2]
+        game = context.chat_data.get("active_duel_quiz")
+        if not game or game["id"] != game_id:
+            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id == game["p1"]:
+            await query.answer("نمی‌تونی با خودت مسابقه بدی.", show_alert=True)
+            return
+        if game["p2"] is not None:
+            await query.answer("این میز پر شده.", show_alert=True)
+            return
+        game["p2"], game["n2"] = user.id, user.first_name
+        await query.edit_message_text(
+            f"🧠 مسابقه اطلاعات شروع شد!\\n{game['n1']} در برابر {game['n2']}\\n"
+            "سؤال: بزرگ‌ترین سیاره منظومه شمسی کدام است؟\\n"
+            "هر دو نفر پاسخ می‌دهند؛ اولین پاسخ درست برنده ۲۰ پوینت جایزه می‌شود.",
+            reply_markup=duel_quiz_keyboard(game_id)
+        )
+    elif data.startswith("dq_answer_"):
+        parts = data.split("_")
+        if len(parts) != 4:
+            return
+        game_id, answer = parts[2], int(parts[3])
+        game = context.chat_data.get("active_duel_quiz")
+        if not game or game["id"] != game_id or game["p2"] is None or game["finished"]:
+            await query.answer("این مسابقه دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id not in (game["p1"], game["p2"]):
+            await query.answer("این مسابقه مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
+            return
+        if answer != 1:
+            await query.answer("پاسخ درست نیست؛ دوباره تلاش کن.", show_alert=True)
+            return
+        game["finished"] = True
+        change_points(chat.id, user.id, 20)
+        winner_name = game["n1"] if user.id == game["p1"] else game["n2"]
+        context.chat_data.pop("active_duel_quiz", None)
+        await query.edit_message_text(
+            f"🧠 پاسخ درست: مشتری 🪐\\n🏆 {winner_name} زودتر جواب درست داد و ۲۰ پوینت جایزه گرفت!\\n"
+            "هیچ پوینتی از بازنده کم نشد.",
+            reply_markup=games_menu()
+        )
+    elif data == "detective_create":
+        if context.chat_data.get("active_detective"):
+            await query.answer("یک میز کارآگاه از قبل فعال است.", show_alert=True)
+            return
+        game_id = str(random.randint(100000, 999999))
+        context.chat_data["active_detective"] = {
+            "id": game_id, "p1": user.id, "n1": user.first_name,
+            "p2": None, "n2": None, "finished": False
+        }
+        await query.edit_message_text(
+            f"🕵️ میز کارآگاه ساخته شد!\n👤 سازنده: {user.first_name}\n"
+            "بازیکن دوم برای پیوستن دکمه زیر را بزند.\n"
+            "بعد از شروع، هر دو باید معمای کارآگاهی را حل کنند. برنده ۲۰ پوینت جایزه می‌گیرد؛ هیچ پوینتی کم نمی‌شود.",
+            reply_markup=duel_lobby_keyboard("det", game_id)
+        )
+    elif data.startswith("det_join_"):
+        game_id = data.split("_", 2)[2]
+        game = context.chat_data.get("active_detective")
+        if not game or game["id"] != game_id:
+            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id == game["p1"]:
+            await query.answer("نمی‌تونی با خودت بازی کنی.", show_alert=True)
+            return
+        if game["p2"] is not None:
+            await query.answer("این میز پر شده.", show_alert=True)
+            return
+        game["p2"], game["n2"] = user.id, user.first_name
+        await query.edit_message_text(
+            f"🕵️ پرونده باز شد!\n{game['n1']} در برابر {game['n2']}\n\n"
+            "🔎 معما: من کلیدهای زیادی دارم، اما هیچ دری را باز نمی‌کنم. من چی هستم؟\n"
+            "هر دو بازیکن می‌توانند پاسخ بدهند؛ اولین پاسخ درست برنده ۲۰ پوینت می‌گیرد.",
+            reply_markup=detective_keyboard(game_id)
+        )
+    elif data.startswith("det_answer_"):
+        parts = data.split("_")
+        if len(parts) != 4:
+            return
+        game_id, answer = parts[2], int(parts[3])
+        game = context.chat_data.get("active_detective")
+        if not game or game["id"] != game_id or game["p2"] is None or game["finished"]:
+            await query.answer("این پرونده دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id not in (game["p1"], game["p2"]):
+            await query.answer("این معما مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
+            return
+        if answer != 0:
+            await query.answer("این گزینه درست نیست؛ دوباره فکر کن! 🔍", show_alert=True)
+            return
+        game["finished"] = True
+        change_points(chat.id, user.id, 20)
+        winner_name = game["n1"] if user.id == game["p1"] else game["n2"]
+        context.chat_data.pop("active_detective", None)
+        await query.edit_message_text(
+            f"🕵️ پرونده حل شد! پاسخ درست: پیانو 🎹\n"
+            f"🏆 {winner_name} زودتر معما را حل کرد و ۲۰ پوینت جایزه گرفت!\n"
+            "هیچ پوینتی از بازنده کم نشد.",
+            reply_markup=games_menu()
+        )
+    elif data == "guess_create":
+        if context.chat_data.get("active_guess"):
+            await query.answer("یک میز حدس عدد از قبل فعال است.", show_alert=True)
+            return
+        game_id = str(random.randint(100000, 999999))
+        context.chat_data["active_guess"] = {
+            "id": game_id, "p1": user.id, "n1": user.first_name,
+            "p2": None, "n2": None, "picks": {}, "target": random.randint(1, 5)
+        }
+        await query.edit_message_text(
+            f"🔢 میز حدس عدد ساخته شد!\n👤 سازنده: {user.first_name}\n"
+            "بازیکن دوم برای پیوستن دکمه زیر را بزند.",
+            reply_markup=duel_lobby_keyboard("gn", game_id)
+        )
+    elif data.startswith("gn_join_"):
+        game_id = data.split("_", 2)[2]
+        game = context.chat_data.get("active_guess")
+        if not game or game["id"] != game_id:
+            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id == game["p1"]:
+            await query.answer("نمی‌تونی با خودت بازی کنی.", show_alert=True)
+            return
+        if game["p2"] is not None:
+            await query.answer("این میز پر شده.", show_alert=True)
+            return
+        game["p2"], game["n2"] = user.id, user.first_name
+        await query.edit_message_text(
+            f"🔢 {game['n1']} در برابر {game['n2']}\n"
+            "یک عدد از ۱ تا ۵ انتخاب کنید؛ هرکس به عدد مخفی نزدیک‌تر باشد برنده ۲۰ پوینت می‌شود.",
+            reply_markup=guess_number_keyboard(game_id)
+        )
+    elif data.startswith("gn_pick_"):
+        parts = data.split("_")
+        if len(parts) != 4:
+            return
+        game_id, pick = parts[2], int(parts[3])
+        game = context.chat_data.get("active_guess")
+        if not game or game["id"] != game_id or game["p2"] is None:
+            await query.answer("این بازی دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id not in (game["p1"], game["p2"]):
+            await query.answer("این بازی مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
+            return
+        if user.id in game["picks"]:
+            await query.answer("انتخابت قبلاً ثبت شده؛ منتظر حریف بمان.", show_alert=True)
+            return
+        game["picks"][user.id] = pick
+        await query.answer("حدست ثبت شد!")
+        if len(game["picks"]) < 2:
+            await query.edit_message_text(
+                "🔢 حدس یک بازیکن ثبت شد؛ منتظر بازیکن دوم هستیم.",
+                reply_markup=guess_number_keyboard(game_id)
+            )
+            return
+        p1, p2, target = game["p1"], game["p2"], game["target"]
+        d1, d2 = abs(game["picks"][p1] - target), abs(game["picks"][p2] - target)
+        if d1 < d2:
+            change_points(chat.id, p1, 20)
+            result = f"🏆 {game['n1']} برنده شد و ۲۰ پوینت جایزه گرفت!"
+        elif d2 < d1:
+            change_points(chat.id, p2, 20)
+            result = f"🏆 {game['n2']} برنده شد و ۲۰ پوینت جایزه گرفت!"
+        else:
+            result = "🤝 مساوی شدید؛ این دور برنده‌ای نداشت."
+        context.chat_data.pop("active_guess", None)
+        await query.edit_message_text(
+            f"🔢 عدد مخفی {target} بود.\n{game['n1']}: {game['picks'][p1]} | {game['n2']}: {game['picks'][p2]}\n\n"
+            f"{result}\nهیچ پوینتی از کسی کم نشد.", reply_markup=games_menu()
+        )
+    elif data == "speed_create":
+        if context.chat_data.get("active_speed"):
+            await query.answer("یک میز سرعت عمل از قبل فعال است.", show_alert=True)
+            return
+        game_id = str(random.randint(100000, 999999))
+        context.chat_data["active_speed"] = {
+            "id": game_id, "p1": user.id, "n1": user.first_name,
+            "p2": None, "n2": None
+        }
+        await query.edit_message_text(
+            f"⚡ میز سرعت عمل ساخته شد!\n👤 سازنده: {user.first_name}\n"
+            "بازیکن دوم برای شروع رقابت بپیوندد.",
+            reply_markup=duel_lobby_keyboard("sp", game_id)
+        )
+    elif data.startswith("sp_join_"):
+        game_id = data.split("_", 2)[2]
+        game = context.chat_data.get("active_speed")
+        if not game or game["id"] != game_id:
+            await query.answer("این میز دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id == game["p1"]:
+            await query.answer("نمی‌تونی با خودت رقابت کنی.", show_alert=True)
+            return
+        if game["p2"] is not None:
+            await query.answer("این میز پر شده.", show_alert=True)
+            return
+        game["p2"], game["n2"] = user.id, user.first_name
+        await query.edit_message_text(
+            f"⚡ رقابت شروع شد: {game['n1']} در برابر {game['n2']}\n"
+            "هر دو بازیکن دکمه را بزنند؛ اولین نفر ۲۰ پوینت جایزه می‌گیرد!",
+            reply_markup=speed_keyboard(game_id)
+        )
+    elif data.startswith("sp_hit_"):
+        game_id = data.split("_", 2)[2]
+        game = context.chat_data.get("active_speed")
+        if not game or game["id"] != game_id or game["p2"] is None:
+            await query.answer("این رقابت دیگر فعال نیست.", show_alert=True)
+            return
+        if user.id not in (game["p1"], game["p2"]):
+            await query.answer("این رقابت مخصوص دو بازیکن ثبت‌شده است.", show_alert=True)
+            return
+        change_points(chat.id, user.id, 20)
+        context.chat_data.pop("active_speed", None)
+        await query.edit_message_text(
+            f"⚡ {user.first_name} زودتر دکمه را زد و ۲۰ پوینت جایزه گرفت!\n"
+            "هیچ پوینتی از بازیکن دیگر کم نشد.", reply_markup=games_menu()
         )
     elif data == "xo_create":
         if context.chat_data.get("active_xo"):
