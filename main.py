@@ -49,6 +49,23 @@ def db():
             created_at TEXT NOT NULL
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS inventory (
+            chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            item_id TEXT NOT NULL,
+            quantity INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (chat_id, user_id, item_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS player_settings (
+            chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            equipped_title TEXT,
+            PRIMARY KEY (chat_id, user_id)
+        )
+    """)
     conn.commit()
     return conn
 
@@ -91,8 +108,58 @@ def main_menu():
             InlineKeyboardButton("🎮 بازی‌ها", callback_data="games"),
             InlineKeyboardButton("🏆 جدول برترین‌ها", callback_data="top")
         ],
-        [InlineKeyboardButton("🎁 جایزه روزانه", callback_data="daily")]
+        [
+            InlineKeyboardButton("🛍 CAT SHOP", callback_data="shop"),
+            InlineKeyboardButton("🎒 کوله‌پشتی", callback_data="inventory")
+        ],
+        [InlineKeyboardButton("🎁 جایزه روزانه", callback_data="daily")],
+        [InlineKeyboardButton("👤 پروفایل", callback_data="profile")]
     ])
+
+
+SHOP_ITEMS = {
+    "bronze": ("🏅 نشان برنزی", 100, "badge"),
+    "vip": ("👑 نشان VIP", 500, "badge"),
+    "cat": ("🐱 آواتار گربه", 300, "avatar"),
+    "frame": ("💠 قاب پروفایل", 250, "frame"),
+    "title_pro": ("⚡ عنوان بازیکن حرفه‌ای", 200, "title"),
+    "title_legend": ("🔥 عنوان افسانه گروه", 700, "title"),
+}
+
+
+def shop_keyboard():
+    rows = []
+    for item_id, (name, price, _kind) in SHOP_ITEMS.items():
+        rows.append([InlineKeyboardButton(f"{name} — {price} پوینت", callback_data=f"buy_{item_id}")])
+    rows.extend([
+        [InlineKeyboardButton("🎒 کوله‌پشتی من", callback_data="inventory")],
+        [InlineKeyboardButton("⬅️ منوی اصلی", callback_data="home")]
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def inventory_text(chat_id, user_id):
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT item_id, quantity FROM inventory WHERE chat_id=? AND user_id=? AND quantity>0",
+            (chat_id, user_id)
+        ).fetchall()
+        setting = conn.execute(
+            "SELECT equipped_title FROM player_settings WHERE chat_id=? AND user_id=?",
+            (chat_id, user_id)
+        ).fetchone()
+    if not rows:
+        return "🎒 کوله‌پشتی خالیه! از CAT SHOP یک آیتم بخر."
+    lines = ["🎒 آیتم‌های تو:"]
+    for item_id, qty in rows:
+        name = SHOP_ITEMS.get(item_id, (item_id, 0, ""))[0]
+        lines.append(f"• {name} × {qty}  (`{item_id}`)")
+    if setting and setting[0]:
+        title_name = SHOP_ITEMS.get(setting[0], (setting[0], 0, ""))[0]
+        lines.append(f"\n✨ عنوان فعال: {title_name}")
+    lines.append("\nبرای هدیه دادن: روی پیام دوستت ریپلای کن و بنویس /gift item_id")
+    lines.append("برای فعال کردن عنوان: /equip title_pro")
+    return "\n".join(lines)
 
 
 def games_menu():
@@ -218,7 +285,9 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/pay 20 — انتقال ۲۰ پوینت به کسی که به پیامش ریپلای کرده‌ای\n"
         "/top — جدول برترین‌های همین گروه\n"
         "/daily — دریافت جایزه روزانه\n"
-        "/games — بازی‌ها\n\n"
+        "/games — بازی‌ها\n"
+        "/shop — فروشگاه\n/inventory — کوله‌پشتی\n/profile — پروفایل\n"
+        "/gift item_id — هدیه آیتم با ریپلای\n/equip title_pro — فعال کردن عنوان\n\n"
         "برای انتقال: روی پیام طرف ریپلای کن و بنویس /pay 20\n"
         "پوینت‌ها فقط امتیاز مجازی و سرگرمی هستند."
     )
@@ -329,6 +398,65 @@ async def daily(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🎁 جایزه روزانه‌ات: ۵۰ پوینت! 💰")
 
 
+async def shop_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    ensure_player(update.effective_chat.id, update.effective_user)
+    await update.message.reply_text("🛍 CAT SHOP\nبا پوینت‌هایی که از بازی و فعالیت می‌گیری آیتم بخر!", reply_markup=shop_keyboard())
+
+
+async def inventory_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    ensure_player(update.effective_chat.id, update.effective_user)
+    await update.message.reply_text(inventory_text(update.effective_chat.id, update.effective_user.id), parse_mode="Markdown")
+
+
+async def profile_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    ensure_player(chat_id, user)
+    with db() as conn:
+        row = conn.execute("SELECT equipped_title FROM player_settings WHERE chat_id=? AND user_id=?", (chat_id, user.id)).fetchone()
+    title = SHOP_ITEMS.get(row[0], ("", 0, ""))[0] if row and row[0] else "بدون عنوان"
+    await update.message.reply_text(f"👤 پروفایل {user.first_name}\n🏅 موجودی: {get_points(chat_id, user.id)} پوینت\n✨ عنوان: {title}\n\nبرای دیدن آیتم‌ها /inventory را بزن.")
+
+
+async def gift_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, sender = update.effective_chat.id, update.effective_user
+    reply = update.message.reply_to_message
+    if not reply or not reply.from_user or reply.from_user.is_bot or reply.from_user.id == sender.id:
+        await update.message.reply_text("برای هدیه دادن، روی پیام دوستت ریپلای کن و بنویس: /gift cat")
+        return
+    if not context.args or context.args[0] not in SHOP_ITEMS:
+        await update.message.reply_text("شناسه آیتم را درست وارد کن. مثال: /gift vip\nشناسه‌ها در /inventory نمایش داده می‌شوند.")
+        return
+    item_id = context.args[0]
+    receiver = reply.from_user
+    ensure_player(chat_id, sender)
+    ensure_player(chat_id, receiver)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT quantity FROM inventory WHERE chat_id=? AND user_id=? AND item_id=?", (chat_id, sender.id, item_id)).fetchone()
+        if not row or row[0] < 1:
+            conn.rollback()
+            await update.message.reply_text("❌ این آیتم را در کوله‌پشتی‌ات نداری.")
+            return
+        conn.execute("UPDATE inventory SET quantity=quantity-1 WHERE chat_id=? AND user_id=? AND item_id=?", (chat_id, sender.id, item_id))
+        conn.execute("INSERT INTO inventory(chat_id,user_id,item_id,quantity) VALUES(?,?,?,1) ON CONFLICT(chat_id,user_id,item_id) DO UPDATE SET quantity=quantity+1", (chat_id, receiver.id, item_id))
+    await update.message.reply_text(f"🎁 {SHOP_ITEMS[item_id][0]} به {receiver.first_name} هدیه داده شد!")
+
+
+async def equip_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    if not context.args or context.args[0] not in SHOP_ITEMS or SHOP_ITEMS[context.args[0]][2] != "title":
+        await update.message.reply_text("برای فعال کردن عنوان بنویس: /equip title_pro")
+        return
+    item_id = context.args[0]
+    with db() as conn:
+        row = conn.execute("SELECT quantity FROM inventory WHERE chat_id=? AND user_id=? AND item_id=?", (chat_id, user.id, item_id)).fetchone()
+        if not row or row[0] < 1:
+            await update.message.reply_text("❌ این عنوان را نداری؛ اول از /shop بخر.")
+            return
+        conn.execute("INSERT INTO player_settings(chat_id,user_id,equipped_title) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET equipped_title=excluded.equipped_title", (chat_id, user.id, item_id))
+    await update.message.reply_text(f"✨ عنوان فعال شد: {SHOP_ITEMS[item_id][0]}")
+
+
 async def games(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🎮 یکی از بازی‌ها را انتخاب کن:", reply_markup=games_menu())
 
@@ -384,6 +512,31 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 msg = "🎁 ۵۰ پوینت جایزه روزانه گرفتی!"
         await query.edit_message_text(msg, reply_markup=main_menu())
+    elif data == "shop":
+        await query.edit_message_text("🛍 CAT SHOP\nآیتم دلخواهت رو انتخاب کن:", reply_markup=shop_keyboard())
+    elif data == "inventory":
+        await query.edit_message_text(inventory_text(chat.id, user.id), reply_markup=main_menu(), parse_mode="Markdown")
+    elif data == "profile":
+        with db() as conn:
+            row = conn.execute("SELECT equipped_title FROM player_settings WHERE chat_id=? AND user_id=?", (chat.id, user.id)).fetchone()
+        title = SHOP_ITEMS.get(row[0], ("", 0, ""))[0] if row and row[0] else "بدون عنوان"
+        await query.edit_message_text(f"👤 پروفایل {user.first_name}\n🏅 موجودی: {get_points(chat.id, user.id)} پوینت\n✨ عنوان فعال: {title}\n\nبرای آیتم‌ها کوله‌پشتی را باز کن.", reply_markup=main_menu())
+    elif data.startswith("buy_"):
+        item_id = data[4:]
+        if item_id not in SHOP_ITEMS:
+            await query.answer("این آیتم پیدا نشد.", show_alert=True)
+            return
+        item_name, price, _kind = SHOP_ITEMS[item_id]
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT points FROM players WHERE chat_id=? AND user_id=?", (chat.id, user.id)).fetchone()
+            if not row or row[0] < price:
+                conn.rollback()
+                await query.answer(f"پوینت کافی نداری؛ قیمت {price} پوینته.", show_alert=True)
+                return
+            conn.execute("UPDATE players SET points=points-? WHERE chat_id=? AND user_id=?", (price, chat.id, user.id))
+            conn.execute("INSERT INTO inventory(chat_id,user_id,item_id,quantity) VALUES(?,?,?,1) ON CONFLICT(chat_id,user_id,item_id) DO UPDATE SET quantity=quantity+1", (chat.id, user.id, item_id))
+        await query.edit_message_text(f"✅ خرید موفق!\n{item_name} به کوله‌پشتی‌ات اضافه شد.\n💰 هزینه: {price} پوینت\nموجودی جدید: {get_points(chat.id, user.id)} پوینت", reply_markup=shop_keyboard())
     elif data == "games":
         await query.edit_message_text("🎮 بازی‌ها:", reply_markup=games_menu())
     elif data == "rps":
@@ -957,6 +1110,11 @@ def main():
     app.add_handler(CommandHandler("top", top))
     app.add_handler(CommandHandler("daily", daily))
     app.add_handler(CommandHandler("games", games))
+    app.add_handler(CommandHandler("shop", shop_cmd))
+    app.add_handler(CommandHandler("inventory", inventory_cmd))
+    app.add_handler(CommandHandler("profile", profile_cmd))
+    app.add_handler(CommandHandler("gift", gift_item))
+    app.add_handler(CommandHandler("equip", equip_item))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_error_handler(error_handler)
     log.info("CAT POINT is starting...")
