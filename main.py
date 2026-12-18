@@ -1,4 +1,5 @@
 import os
+import asyncio
 import re
 import sqlite3
 import logging
@@ -36,6 +37,8 @@ log = logging.getLogger("cat-point")
 # In-memory anti-spam tracking (clears when bot restarts)
 MESSAGE_TIMES = defaultdict(deque)
 RECENT_TEXTS = defaultdict(deque)
+JOIN_TIMES = defaultdict(deque)
+CAPTCHA_PENDING = {}  # (chat_id, user_id): timestamp
 
 DEFAULT_SETTINGS = {
     "antispam": 1,
@@ -43,6 +46,10 @@ DEFAULT_SETTINGS = {
     "badwords": 0,
     "antiad": 1,
     "welcome": 1,
+    "antiforward": 0,
+    "antibot": 0,
+    "captcha": 1,
+    "raid": 0,
 }
 BAD_WORDS = {"کص", "کسکش", "جنده", "حرومزاده"}  # Edit or remove as needed.
 LINK_RE = re.compile(r"(https?://|www\.|t\.me/|telegram\.me/)", re.I)
@@ -74,6 +81,21 @@ def init_db():
             chat_id INTEGER NOT NULL,
             user_id INTEGER NOT NULL,
             warnings INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(chat_id, user_id)
+        );
+        CREATE TABLE IF NOT EXISTS guard_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            details TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS guard_trusted (
+            chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            added_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
             PRIMARY KEY(chat_id, user_id)
         );
         """)
@@ -142,6 +164,23 @@ async def user_is_admin(update, context, user_id=None):
         return False
 
 
+def write_guard_log(chat_id, user_id, action, details=""):
+    with db() as c:
+        c.execute(
+            "INSERT INTO guard_logs(chat_id, user_id, action, details, created_at) VALUES(?,?,?,?,?)",
+            (chat_id, user_id, action, details[:300], datetime.now(timezone.utc).isoformat())
+        )
+
+
+def is_trusted(chat_id, user_id):
+    with db() as c:
+        row = c.execute(
+            "SELECT 1 FROM guard_trusted WHERE chat_id=? AND user_id=?",
+            (chat_id, user_id)
+        ).fetchone()
+    return row is not None
+
+
 def main_menu():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("👤 پروفایل", callback_data="profile"),
@@ -159,6 +198,10 @@ def guard_keyboard(chat_id):
         "badwords": "🤬 فیلتر کلمات",
         "antiad": "📢 ضدتبلیغ",
         "welcome": "👋 خوشامدگویی",
+        "antiforward": "↪️ ضد پیام فورواردی",
+        "antibot": "🤖 بررسی ربات‌های تازه‌وارد",
+        "captcha": "🧩 کپچای ورود",
+        "raid": "🚨 حالت ضد‌رِید",
     }
     rows = []
     for key, label in labels.items():
@@ -189,7 +232,13 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/top - جدول برترین‌ها\n"
         "/pay آیدی مقدار - انتقال پوینت\n"
         "/guard - پنل نگهبان (فقط مدیر گروه)\n"
-        "/warns - تعداد اخطارهای شما"
+        "/warns - تعداد اخطارهای شما\n"
+        "/guardstatus - وضعیت امنیت گروه (مدیر)\n"
+        "/guardlog - گزارش تخلفات (مدیر)\n"
+        "/lock و /unlock - قفل و بازکردن گروه (مدیر)\n"
+        "/unwarn آیدی - پاک‌کردن اخطار کاربر (مدیر)\n"
+        "/raid on|off - حالت ضد‌رِید (مدیر)\n"
+        "/trust آیدی و /untrust آیدی - مدیریت لیست سفید (مدیر)"
     )
 
 
@@ -293,6 +342,50 @@ async def guard_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def auto_disable_raid(bot, chat_id, seconds):
+    await asyncio.sleep(seconds)
+    if get_setting(chat_id, "raid"):
+        set_setting(chat_id, "raid", 0)
+        write_guard_log(chat_id, 0, "raid_auto_off", "پایان زمان حالت ضد‌رِید")
+        try:
+            await bot.send_message(chat_id, "🟢 حالت ضد‌رِید به‌صورت خودکار خاموش شد.")
+        except Exception:
+            pass
+
+
+async def captcha_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    try:
+        _, chat_raw, user_raw = query.data.split(":")
+        chat_id, expected_user = int(chat_raw), int(user_raw)
+    except Exception:
+        await query.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+
+    if query.from_user.id != expected_user:
+        await query.answer("این کپچا برای عضو دیگری است.", show_alert=True)
+        return
+    if (chat_id, expected_user) not in CAPTCHA_PENDING:
+        await query.answer("این کپچا فعال نیست یا قبلاً تکمیل شده.", show_alert=True)
+        return
+
+    try:
+        chat = await context.bot.get_chat(chat_id)
+        permissions = chat.permissions or ChatPermissions(can_send_messages=True)
+        await context.bot.restrict_chat_member(
+            chat_id,
+            expected_user,
+            permissions=permissions
+        )
+        CAPTCHA_PENDING.pop((chat_id, expected_user), None)
+        write_guard_log(chat_id, expected_user, "captcha_passed", "تأیید موفق کپچا")
+        await query.answer("تأیید شد! خوش اومدی 🎉")
+        await query.edit_message_text("✅ عضویت تأیید شد. حالا می‌تونی در گروه پیام بدی.")
+    except Exception as e:
+        log.warning("Captcha release failed: %s", e)
+        await query.answer("بازکردن محدودیت انجام نشد؛ مدیر دسترسی بات را بررسی کند.", show_alert=True)
+
+
 async def guard_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     chat = query.message.chat
@@ -325,6 +418,7 @@ async def warn_user(bot, chat_id, user_id, reason, message=None):
             (chat_id, user_id)
         ).fetchone()
         count = int(row["warnings"])
+    write_guard_log(chat_id, user_id, "warning", f"{reason} | warning={count}")
     if message:
         try:
             await message.delete()
@@ -364,14 +458,77 @@ async def guard_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not message or not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         return
 
-    # Welcome new members
-    if message.new_chat_members and get_setting(chat.id, "welcome"):
+    # New-member screening: welcome, bot review, anti-raid and captcha.
+    if message.new_chat_members:
         for member in message.new_chat_members:
-            if member.id != context.bot.id:
-                await message.reply_text(f"👋 به گروه خوش اومدی {member.first_name}!")
+            if member.id == context.bot.id:
+                continue
+
+            now_join = time.monotonic()
+            joins = JOIN_TIMES[chat.id]
+            joins.append(now_join)
+            while joins and now_join - joins[0] > 20:
+                joins.popleft()
+
+            # Five or more joins in 20 seconds triggers a 10-minute raid mode.
+            if len(joins) >= 5 and not get_setting(chat.id, "raid"):
+                set_setting(chat.id, "raid", 1)
+                write_guard_log(chat.id, member.id, "raid_detected", f"{len(joins)} ورود در ۲۰ ثانیه")
+                try:
+                    await context.bot.send_message(
+                        chat.id,
+                        "🚨 حالت ضد‌رِید فعال شد! ورودهای جدید باید کپچا را تکمیل کنند. "
+                        "برای خاموش‌کردن دستی: /raid off"
+                    )
+                except Exception:
+                    pass
+                asyncio.create_task(auto_disable_raid(context.bot, chat.id, 600))
+
+            if get_setting(chat.id, "welcome"):
+                try:
+                    await message.reply_text(f"👋 به گروه خوش اومدی {member.first_name}!")
+                except Exception:
+                    pass
+
+            if member.is_bot and get_setting(chat.id, "antibot"):
+                write_guard_log(chat.id, member.id, "new_bot", "ربات تازه‌وارد؛ نیازمند بررسی مدیر")
+                try:
+                    await context.bot.send_message(
+                        chat.id,
+                        f"🤖 ربات تازه‌وارد: {member.first_name}\nمدیرها دسترسی‌هایش را بررسی کنند."
+                    )
+                except Exception:
+                    pass
+                continue
+
+            if (get_setting(chat.id, "captcha") or get_setting(chat.id, "raid")) and not member.is_bot:
+                try:
+                    await context.bot.restrict_chat_member(
+                        chat.id,
+                        member.id,
+                        permissions=ChatPermissions(can_send_messages=False)
+                    )
+                    CAPTCHA_PENDING[(chat.id, member.id)] = time.monotonic()
+                    keyboard = InlineKeyboardMarkup([[
+                        InlineKeyboardButton(
+                            "✅ من ربات نیستم",
+                            callback_data=f"captcha:{chat.id}:{member.id}"
+                        )
+                    ]])
+                    await context.bot.send_message(
+                        chat.id,
+                        f"🧩 {member.first_name}، برای ارسال پیام دکمه زیر رو بزن. "
+                        "تا قبل از تأیید امکان ارسال پیام نداری.",
+                        reply_markup=keyboard
+                    )
+                    write_guard_log(chat.id, member.id, "captcha_started", "عضو جدید نیازمند تأیید")
+                except Exception as e:
+                    log.warning("Captcha setup failed: %s", e)
         return
 
     if not user or user.is_bot:
+        return
+    if is_trusted(chat.id, user.id):
         return
     try:
         member = await context.bot.get_chat_member(chat.id, user.id)
@@ -395,6 +552,10 @@ async def guard_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             q.popleft()
         if len(q) >= 6:
             reason = "ارسال پیام‌های پشت‌سرهم"
+
+    if not reason and get_setting(chat.id, "antiforward"):
+        if getattr(message, "forward_origin", None) is not None:
+            reason = "ارسال پیام فورواردی"
 
     if not reason and get_setting(chat.id, "antilink") and LINK_RE.search(text_value):
         reason = "ارسال لینک"
@@ -436,6 +597,186 @@ async def warns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ).fetchone()
     count = int(row["warnings"]) if row else 0
     await update.effective_message.reply_text(f"⚠️ تعداد اخطارهای تو: {count}/3")
+
+
+async def guardlog_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await update.effective_message.reply_text("این دستور مخصوص گروه است.")
+        return
+    if not await user_is_admin(update, context):
+        await update.effective_message.reply_text("⛔ فقط مدیر گروه.")
+        return
+    with db() as c:
+        rows = c.execute(
+            "SELECT user_id, action, details, created_at FROM guard_logs "
+            "WHERE chat_id=? ORDER BY id DESC LIMIT 10",
+            (chat.id,)
+        ).fetchall()
+    if not rows:
+        await update.effective_message.reply_text("📋 هنوز گزارشی ثبت نشده.")
+        return
+    lines = ["📋 آخرین رویدادهای امنیتی"]
+    for row in rows:
+        stamp = row["created_at"].replace("T", " ")[:16]
+        lines.append(f"• {row['action']} | کاربر {row['user_id']}\n  {row['details']}\n  {stamp}")
+    await update.effective_message.reply_text("\n".join(lines))
+
+
+async def guardstatus_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await update.effective_message.reply_text("این دستور مخصوص گروه است.")
+        return
+    if not await user_is_admin(update, context):
+        await update.effective_message.reply_text("⛔ فقط مدیر گروه.")
+        return
+    labels = {
+        "antispam": "ضداسپم", "antilink": "ضدلینک", "badwords": "فیلتر کلمات",
+        "antiad": "ضدتبلیغ", "welcome": "خوشامدگویی",
+        "antiforward": "ضدفوروارد", "antibot": "بررسی ربات تازه‌وارد",
+        "captcha": "کپچای ورود", "raid": "حالت ضد‌رِید"
+    }
+    lines = ["🛡 وضعیت امنیت گروه"]
+    for key, label in labels.items():
+        lines.append(f"{'🟢' if get_setting(chat.id, key) else '⚪'} {label}")
+    await update.effective_message.reply_text("\n".join(lines))
+
+
+async def lock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await update.effective_message.reply_text("این دستور مخصوص گروه است.")
+        return
+    if not await user_is_admin(update, context):
+        await update.effective_message.reply_text("⛔ فقط مدیر گروه.")
+        return
+    try:
+        await context.bot.set_chat_permissions(chat.id, ChatPermissions.no_permissions())
+        write_guard_log(chat.id, update.effective_user.id, "group_lock", "قفل گروه توسط مدیر")
+        await update.effective_message.reply_text("🔒 گروه قفل شد. فقط مدیرها می‌توانند پیام بدهند.")
+    except Exception as e:
+        log.warning("Lock failed: %s", e)
+        await update.effective_message.reply_text("❌ قفل گروه انجام نشد؛ دسترسی مدیریت بات را بررسی کن.")
+
+
+async def unlock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await update.effective_message.reply_text("این دستور مخصوص گروه است.")
+        return
+    if not await user_is_admin(update, context):
+        await update.effective_message.reply_text("⛔ فقط مدیر گروه.")
+        return
+    try:
+        await context.bot.set_chat_permissions(
+            chat.id,
+            ChatPermissions(
+                can_send_messages=True,
+                can_send_audios=True,
+                can_send_documents=True,
+                can_send_photos=True,
+                can_send_videos=True,
+                can_send_video_notes=True,
+                can_send_voice_notes=True,
+                can_send_polls=True,
+                can_send_other_messages=True,
+                can_add_web_page_previews=True,
+            )
+        )
+        write_guard_log(chat.id, update.effective_user.id, "group_unlock", "بازشدن گروه توسط مدیر")
+        await update.effective_message.reply_text("🔓 گروه باز شد.")
+    except Exception as e:
+        log.warning("Unlock failed: %s", e)
+        await update.effective_message.reply_text("❌ بازکردن گروه انجام نشد؛ دسترسی مدیریت بات را بررسی کن.")
+
+
+async def unwarn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await update.effective_message.reply_text("این دستور مخصوص گروه است.")
+        return
+    if not await user_is_admin(update, context):
+        await update.effective_message.reply_text("⛔ فقط مدیر گروه.")
+        return
+    if not context.args:
+        await update.effective_message.reply_text("روش استفاده: /unwarn آیدی_کاربر")
+        return
+    try:
+        target_id = int(context.args[0])
+    except ValueError:
+        await update.effective_message.reply_text("آیدی باید عدد باشد.")
+        return
+    with db() as c:
+        c.execute("DELETE FROM guard_warnings WHERE chat_id=? AND user_id=?", (chat.id, target_id))
+    write_guard_log(chat.id, update.effective_user.id, "warnings_reset", f"پاک‌کردن اخطارهای {target_id}")
+    await update.effective_message.reply_text(f"✅ اخطارهای کاربر {target_id} پاک شد.")
+
+
+async def raid_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await update.effective_message.reply_text("این دستور مخصوص گروه است.")
+        return
+    if not await user_is_admin(update, context):
+        await update.effective_message.reply_text("⛔ فقط مدیر گروه.")
+        return
+    if not context.args or context.args[0].lower() not in ("on", "off"):
+        await update.effective_message.reply_text("روش استفاده: /raid on یا /raid off")
+        return
+    enabled = context.args[0].lower() == "on"
+    set_setting(chat.id, "raid", enabled)
+    write_guard_log(chat.id, update.effective_user.id, "raid_manual", "روشن" if enabled else "خاموش")
+    await update.effective_message.reply_text(
+        "🚨 حالت ضد‌رِید روشن شد." if enabled else "🟢 حالت ضد‌رِید خاموش شد."
+    )
+
+
+async def trust_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await update.effective_message.reply_text("این دستور مخصوص گروه است.")
+        return
+    if not await user_is_admin(update, context):
+        await update.effective_message.reply_text("⛔ فقط مدیر گروه.")
+        return
+    if not context.args:
+        await update.effective_message.reply_text("روش استفاده: /trust آیدی_کاربر")
+        return
+    try:
+        target_id = int(context.args[0])
+    except ValueError:
+        await update.effective_message.reply_text("آیدی باید عدد باشد.")
+        return
+    with db() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO guard_trusted(chat_id,user_id,added_by,created_at) VALUES(?,?,?,?)",
+            (chat.id, target_id, update.effective_user.id, datetime.now(timezone.utc).isoformat())
+        )
+    write_guard_log(chat.id, target_id, "trusted_added", f"توسط مدیر {update.effective_user.id}")
+    await update.effective_message.reply_text(f"✅ کاربر {target_id} به لیست سفید اضافه شد.")
+
+
+async def untrust_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await update.effective_message.reply_text("این دستور مخصوص گروه است.")
+        return
+    if not await user_is_admin(update, context):
+        await update.effective_message.reply_text("⛔ فقط مدیر گروه.")
+        return
+    if not context.args:
+        await update.effective_message.reply_text("روش استفاده: /untrust آیدی_کاربر")
+        return
+    try:
+        target_id = int(context.args[0])
+    except ValueError:
+        await update.effective_message.reply_text("آیدی باید عدد باشد.")
+        return
+    with db() as c:
+        c.execute("DELETE FROM guard_trusted WHERE chat_id=? AND user_id=?", (chat.id, target_id))
+    write_guard_log(chat.id, target_id, "trusted_removed", f"توسط مدیر {update.effective_user.id}")
+    await update.effective_message.reply_text(f"✅ کاربر {target_id} از لیست سفید حذف شد.")
 
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -497,8 +838,17 @@ def main():
     app.add_handler(CommandHandler("pay", pay_cmd))
     app.add_handler(CommandHandler("guard", guard_command))
     app.add_handler(CommandHandler("warns", warns_cmd))
+    app.add_handler(CommandHandler("guardlog", guardlog_cmd))
+    app.add_handler(CommandHandler("guardstatus", guardstatus_cmd))
+    app.add_handler(CommandHandler("lock", lock_cmd))
+    app.add_handler(CommandHandler("unlock", unlock_cmd))
+    app.add_handler(CommandHandler("unwarn", unwarn_cmd))
+    app.add_handler(CommandHandler("raid", raid_cmd))
+    app.add_handler(CommandHandler("trust", trust_cmd))
+    app.add_handler(CommandHandler("untrust", untrust_cmd))
 
-    # Guard callbacks must be registered before the general menu callback.
+    # Specific callbacks must be registered before general menu callbacks.
+    app.add_handler(CallbackQueryHandler(captcha_button, pattern=r"^captcha:"))
     app.add_handler(CallbackQueryHandler(guard_button, pattern=r"^guard_(?:toggle_.*|refresh|open)$"))
     app.add_handler(CallbackQueryHandler(button_handler, pattern=r"^(?:profile|balance|daily|top)$"))
 
