@@ -12,7 +12,7 @@ from telegram.ext import (
     ContextTypes
 )
 
-# CAT POINT - Group points and free mini-games
+# کَت‌پوینت - Group points and free mini-games
 # Set BOT_TOKEN in Railway Variables. Optional: set DATA_DIR=/data
 TOKEN = os.getenv("BOT_TOKEN")
 DATA_DIR = os.getenv("DATA_DIR", ".")
@@ -163,7 +163,7 @@ def main_menu():
             InlineKeyboardButton("🏆 جدول برترین‌ها", callback_data="top")
         ],
         [
-            InlineKeyboardButton("🛍 CAT SHOP", callback_data="shop"),
+            InlineKeyboardButton("🛍 فروشگاه گربه‌ها", callback_data="shop"),
             InlineKeyboardButton("🎒 کوله‌پشتی", callback_data="inventory")
         ],
         [InlineKeyboardButton("🎁 جایزه روزانه", callback_data="daily")],
@@ -179,11 +179,11 @@ def main_menu():
 
 SHOP_ITEMS = {
     "bronze": ("🏅 نشان برنزی", 100, "badge"),
-    "vip": ("👑 نشان VIP", 500, "badge"),
-    "cat": ("🐱 آواتار گربه", 300, "avatar"),
+    "vip": ("👑 نشان ویژه", 500, "badge"),
+    "cat": ("🐱 آواتار پیشی", 300, "avatar"),
     "frame": ("💠 قاب پروفایل", 250, "frame"),
-    "title_pro": ("⚡ عنوان بازیکن حرفه‌ای", 200, "title"),
-    "title_legend": ("🔥 عنوان افسانه گروه", 700, "title"),
+    "title_pro": ("⚡ لقب بازیکن حرفه‌ای", 200, "title"),
+    "title_legend": ("🔥 لقب افسانه‌ی گروه", 700, "title"),
     "gift_rose": ("🌹 گل رز", 40, "gift"),
     "gift_heart": ("💖 قلب درخشان", 60, "gift"),
     "gift_teddy": ("🧸 خرس کوچولو", 120, "gift"),
@@ -214,8 +214,8 @@ def inventory_text(chat_id, user_id):
             (chat_id, user_id)
         ).fetchone()
     if not rows:
-        return "🎒 کوله‌پشتی خالیه! از CAT SHOP یک آیتم بخر."
-    lines = ["🎒 آیتم‌های تو:"]
+        return "🎒 کوله‌پشتی‌ات هنوز خالیه! سر بزن به فروشگاه و اولین آیتمت رو انتخاب کن. 🛍️"
+    lines = ["🎒 گنجینه‌ی شخصی تو:"]
     for item_id, qty in rows:
         name = SHOP_ITEMS.get(item_id, (item_id, 0, ""))[0]
         lines.append(f"• {name} × {qty}  (`{item_id}`)")
@@ -321,46 +321,49 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if chat.type == "private":
         await update.message.reply_text(
-            "🐱 سلام! من CAT POINT هستم.\n"
-            "برای بازی گروهی من را به گروه اضافه کن و دستور /menu را بزن."
+            "🐱 سلام! من گربه‌ی نگهبان امتیازهای گروهم!\n\n"
+            "برای شروع، من رو به گروهت اضافه کن و اونجا /menu رو بزن.\n"
+            "🎮 بازی کن، امتیاز جمع کن، کارت بگیر و پت خودت رو بزرگ کن!"
         )
         return
     ensure_player(chat.id, user)
     await update.message.reply_text(
-        f"🐱 سلام {user.first_name}!\n"
-        "به CAT POINT خوش اومدی.\n"
-        "هر بازیکن در این گروه ۱۰۰ پوینت شروع دارد.",
+        f"🐱 سلام {user.first_name}، خوش اومدی به جمع گربه‌بازها!\n\n"
+        "اینجا می‌تونی بازی کنی، امتیاز جمع کنی، گیفت و کارت بگیری و پت اختصاصی خودت رو پرورش بدی.\n\n"
+        "🎁 هدیه شروع: ۱۰۰ پوینت برای ورود به بازی!\n"
+        "👇 از دکمه‌های زیر ماجراجویی رو شروع کن.",
         reply_markup=main_menu()
     )
 
 
 async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type == "private":
-        await update.message.reply_text("این منو را داخل گروه باز کن.")
+        await update.message.reply_text("🐾 این بخش مخصوص گروه‌هاست! من رو به گروهت اضافه کن و دوباره /menu رو بزن.")
         return
     ensure_player(update.effective_chat.id, update.effective_user)
-    await update.message.reply_text("🐱 منوی CAT POINT", reply_markup=main_menu())
+    await update.message.reply_text("🐱 <b>پاتوق گربه‌بازها</b>\nاز اینجا هر کاری بخوای می‌تونی انجام بدی؛ بازی، رقابت، خرید آیتم و پرورش پت! 👇", reply_markup=main_menu(), parse_mode="HTML")
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "🐱 راهنمای CAT POINT\n\n"
+        "🐱 <b>راهنمای پاتوق گربه‌بازها</b>\nبا دستورهای زیر همه بخش‌ها در دسترسته. 👇\n\n"
         "/menu — نمایش منو\n"
         "/balance — موجودی خودت\n"
         "/pay 20 — انتقال ۲۰ پوینت به کسی که به پیامش ریپلای کرده‌ای\n"
         "/top — جدول برترین‌های همین گروه\n"
         "/daily — دریافت جایزه روزانه\n"
-        "/games — بازی‌ها\n"
-        "/shop — فروشگاه\n/inventory — کوله‌پشتی\n/profile — پروفایل\n"
+        "/games — فهرست بازی‌ها 🎮\n"
+        "/shop — فروشگاه آیتم‌ها 🛍️\n/inventory — کوله‌پشتی من 🎒\n/profile — کارت بازیکن 👤\n"
         "/gift item_id — هدیه آیتم با ریپلای\n/equip title_pro — فعال کردن عنوان\n"
         "/gifts — راهنمای گیفت‌ها\n/giftbox — جعبه شانسی رایگان\n/equipgift gift_rose — نشان پروفایل\n"
         "/unequipgift — برداشتن نشان\n/missions — مأموریت‌ها\n/missionclaim — جایزه مأموریت\n"
         "/league — لیگ من\n/room — اتاق بازیکن\n/team — تیم‌ها\n/teamjoin نام — عضویت در تیم\n"
         "/teamleave — خروج از تیم\n/teamtop — رتبه‌بندی تیم‌ها\n"
-        "/pet — دیدن پت\n/petname اسم — تغییر اسم پت\n/petfeed — غذا و ۱۰ XP رایگان روزانه\n"
-        "/cardpack — بسته کارت رایگان روزانه\n/cards — کلکسیون کارت‌ها\n/equipcard شناسه — نمایش کارت در پروفایل\n\n"
+        "/pet — دیدن پت کوچولوت 🐈\n/petname اسم — انتخاب اسم برای پت\n/petfeed — غذا دادن و گرفتن ۱۰ امتیاز تجربه روزانه\n"
+        "/cardpack — باز کردن بسته کارت روزانه 🃏\n/cards — دیدن آلبوم کارت‌ها\n/equipcard شناسه — گذاشتن کارت روی پروفایل\n\n"
         "برای انتقال: روی پیام طرف ریپلای کن و بنویس /pay 20\n"
-        "پوینت‌ها فقط امتیاز مجازی و سرگرمی هستند."
+        "💛 پوینت‌ها و آیتم‌ها کاملاً مجازی و برای سرگرمی‌اند. در بازی‌ها از بازنده امتیازی کم نمی‌شود.",
+        parse_mode="HTML"
     )
 
 
@@ -471,7 +474,7 @@ async def daily(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def shop_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ensure_player(update.effective_chat.id, update.effective_user)
-    await update.message.reply_text("🛍 CAT SHOP\nبا پوینت‌هایی که از بازی و فعالیت می‌گیری آیتم بخر!", reply_markup=shop_keyboard())
+    await update.message.reply_text("🛍 <b>بازارچه گربه‌ها</b>\nاینجا می‌تونی با امتیازهایی که از بازی و فعالیت جمع کردی، آیتم‌های نمایشی بخری.\n\n✨ هر خرید به کلکسیونت اضافه می‌شه!", reply_markup=shop_keyboard(), parse_mode="HTML")
 
 
 async def inventory_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -540,7 +543,7 @@ async def equip_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 GIFT_GUIDE = (
-    "🎁 <b>گیفت‌های CAT POINT</b>\n"
+    "🎁 <b>گیفت‌های کَت‌پوینت</b>\n"
     "🌹 گل رز — ۴۰ پوینت\n💖 قلب درخشان — ۶۰ پوینت\n"
     "⭐ ستاره جادویی — ۸۰ پوینت\n🧸 خرس کوچولو — ۱۲۰ پوینت\n"
     "👑 تاج طلایی — ۲۰۰ پوینت\n\n"
@@ -720,7 +723,7 @@ async def team_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             status = "هنوز عضو تیمی نیستی."
         listing = "\n".join(f"• {name} ({count} عضو)" for name,count in teams) or "هنوز تیمی ساخته نشده."
         await update.message.reply_text(
-            "⚔️ <b>تیم‌های CAT POINT</b>\n" + status +
+            "⚔️ <b>تیم‌های کَت‌پوینت</b>\n" + status +
             "\n\nتیم بساز: /team نام_تیم\nعضویت: /teamjoin نام_تیم\n\n" + listing,
             parse_mode="HTML"
         )
@@ -798,7 +801,7 @@ async def teamtop_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def games(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🎮 یکی از بازی‌ها را انتخاب کن:", reply_markup=games_menu())
+    await update.message.reply_text("🎮 <b>وقت رقابته!</b>\nیکی از بازی‌ها رو انتخاب کن. برنده‌ها جایزه می‌گیرن و از بازنده‌ها چیزی کم نمی‌شه. 😎", reply_markup=games_menu(), parse_mode="HTML")
 
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -825,16 +828,16 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     elif data == "teams_help":
         await query.edit_message_text(
-            "⚔️ تیم‌سازی CAT POINT\n/team نام_تیم — ساخت تیم\n"
+            "⚔️ تیم‌سازی کَت‌پوینت\n/team نام_تیم — ساخت تیم\n"
             "/teamjoin نام_تیم — عضویت\n/teamleave — خروج\n/teamtop — رتبه تیم‌ها",
             reply_markup=main_menu()
         )
     elif data == "pet_help":
-        await query.edit_message_text("🐈 پت من\n/pet — نمایش پت\n/petname اسم — تغییر اسم\n/petfeed — غذای رایگان روزانه و ۱۰ XP", reply_markup=main_menu())
+        await query.edit_message_text("🐈 پت من\n/pet — نمایش پت\n/petname اسم — تغییر اسم\n/petfeed — غذای رایگان روزانه و ۱۰ تجربه", reply_markup=main_menu())
     elif data == "cards_help":
         await query.edit_message_text("🃏 کارت‌ها\n/cardpack — بسته رایگان روزانه\n/cards — کلکسیون\n/equipcard شناسه — نمایش در پروفایل", reply_markup=main_menu())
     elif data == "home":
-        await query.edit_message_text("🐱 منوی CAT POINT", reply_markup=main_menu())
+        await query.edit_message_text("🐱 <b>پاتوق گربه‌بازها</b>\nبزن بریم! از دکمه‌های زیر انتخاب کن. 👇", reply_markup=main_menu(), parse_mode="HTML")
     elif data == "balance":
         await query.edit_message_text(
             f"💰 موجودی {user.first_name}: {get_points(chat.id, user.id)} پوینت",
@@ -877,7 +880,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 msg = "🎁 ۵۰ پوینت جایزه روزانه گرفتی!"
         await query.edit_message_text(msg, reply_markup=main_menu())
     elif data == "shop":
-        await query.edit_message_text("🛍 CAT SHOP\nآیتم دلخواهت رو انتخاب کن:", reply_markup=shop_keyboard())
+        await query.edit_message_text("🛍 <b>بازارچه گربه‌ها</b>\nیکی از آیتم‌ها رو انتخاب کن و به کلکسیونت اضافه کن. ✨", reply_markup=shop_keyboard(), parse_mode="HTML")
     elif data == "inventory":
         await query.edit_message_text(inventory_text(chat.id, user.id), reply_markup=main_menu(), parse_mode="Markdown")
     elif data == "profile":
@@ -902,7 +905,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             conn.execute("INSERT INTO inventory(chat_id,user_id,item_id,quantity) VALUES(?,?,?,1) ON CONFLICT(chat_id,user_id,item_id) DO UPDATE SET quantity=quantity+1", (chat.id, user.id, item_id))
         await query.edit_message_text(f"✅ خرید موفق!\n{item_name} به کوله‌پشتی‌ات اضافه شد.\n💰 هزینه: {price} پوینت\nموجودی جدید: {get_points(chat.id, user.id)} پوینت", reply_markup=shop_keyboard())
     elif data == "games":
-        await query.edit_message_text("🎮 بازی‌ها:", reply_markup=games_menu())
+        await query.edit_message_text("🎮 <b>اتاق بازی‌ها</b>\nکدوم چالش رو انتخاب می‌کنی؟ برنده جایزه می‌گیره! 🏆", reply_markup=games_menu(), parse_mode="HTML")
     elif data == "rps":
         active = context.chat_data.get("active_rps")
         if active:
@@ -1478,8 +1481,9 @@ async def pet_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     level = xp // 50 + 1
     progress = xp % 50
     await update.message.reply_text(
-        f"🐈 پت اختصاصی تو\nاسم: {name}\nسطح: {level}\nXP: {xp}\nپیشرفت سطح بعد: {progress}/50\n\n"
-        "برای تغییر اسم: /petname اسم جدید\nبرای غذا و XP رایگان: /petfeed"
+        f"🐈 <b>رفیق پشمالوی تو</b>\n━━━━━━━━━━━━━━\n"
+        f"😺 اسم: {name}\n🌟 سطح: {level}\n✨ تجربه: {xp}\n📈 پیشرفت تا سطح بعد: {progress}/50\n━━━━━━━━━━━━━━\n\n"
+        "✏️ تغییر اسم: /petname اسم جدید\n🍎 غذای روزانه و تجربه رایگان: /petfeed"
     )
 
 async def petname_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1502,12 +1506,12 @@ async def petfeed_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         conn.execute("INSERT OR IGNORE INTO pets(chat_id,user_id) VALUES(?,?)", (chat_id,user.id))
         row = conn.execute("SELECT fed_date,pet_name,pet_xp FROM pets WHERE chat_id=? AND user_id=?", (chat_id,user.id)).fetchone()
         if row[0] == today:
-            await update.message.reply_text("🍎 امروز به پتت غذا دادی! فردا دوباره می‌تونی ۱۰ XP بگیری.")
+            await update.message.reply_text("🍎 امروز به پتت غذا دادی! فردا دوباره می‌تونی ۱۰ تجربه بگیری.")
             return
         conn.execute("UPDATE pets SET pet_xp=pet_xp+10,fed_date=? WHERE chat_id=? AND user_id=?", (today,chat_id,user.id))
         new_xp = row[2] + 10
     old_level, new_level = row[2] // 50 + 1, new_xp // 50 + 1
-    msg = f"🍎 {row[1]} غذا خورد و ۱۰ XP گرفت!\nسطح فعلی: {new_level}"
+    msg = f"🍎 {row[1]} غذا خورد و ۱۰ تجربه گرفت!\nسطح فعلی: {new_level}"
     if new_level > old_level:
         msg += "\n🎉 پتت یک سطح ارتقا پیدا کرد!"
     await update.message.reply_text(msg)
@@ -1530,7 +1534,7 @@ async def cardpack_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         conn.execute("INSERT INTO cardpack_claims(chat_id,user_id,claim_date) VALUES(?,?,?)", (chat_id,user.id,today))
         conn.execute("INSERT INTO cards(chat_id,user_id,card_id,quantity) VALUES(?,?,?,1) ON CONFLICT(chat_id,user_id,card_id) DO UPDATE SET quantity=quantity+1", (chat_id,user.id,card_id))
     label, rarity = CARD_POOL[card_id]
-    await update.message.reply_text(f"🎁 بسته رایگان باز شد!\n\n🃏 {label}\nدرجه کمیابی: {rarity}\nبرای دیدن کارت‌ها /cards")
+    await update.message.reply_text(f"🎊 چه شانسی! بسته کارتت باز شد!\n\n🃏 کارت تازه: {label}\n💎 درجه کمیابی: {rarity}\n\nبرای دیدن آلبومت /cards رو بزن و برای نمایش این کارت /equipcard {card_id} رو وارد کن.")
 
 async def cards_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
@@ -1540,7 +1544,7 @@ async def cards_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not rows:
         await update.message.reply_text("🃏 هنوز کارتی نداری. بسته رایگان روزانه: /cardpack")
         return
-    lines = ["🃏 کلکسیون کارت‌های تو:"]
+    lines = ["🃏 <b>آلبوم افتخارات تو</b>\nاین کارت‌ها رو تا الان جمع کردی:"]
     for cid, qty in rows:
         label, rarity = CARD_POOL.get(cid,(cid,"نامشخص"))
         lines.append(f"• {label} ×{qty} — {rarity} — شناسه: {cid}")
@@ -1606,7 +1610,7 @@ def main():
     app.add_handler(CommandHandler("equipcard", equipcard_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_error_handler(error_handler)
-    log.info("CAT POINT is starting...")
+    log.info("کت‌پوینت آماده‌ی بازیه!")
     app.run_polling(drop_pending_updates=True)
 
 
