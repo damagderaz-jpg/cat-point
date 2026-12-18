@@ -104,6 +104,22 @@ def db():
             PRIMARY KEY(chat_id, user_id)
         )
     """)
+    # Simple collectible cards and virtual pet (daily rewards are free).
+    conn.execute("""CREATE TABLE IF NOT EXISTS pets (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        pet_name TEXT NOT NULL DEFAULT 'Mimi', pet_xp INTEGER NOT NULL DEFAULT 0,
+        fed_date TEXT, PRIMARY KEY(chat_id,user_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS cards (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, card_id TEXT NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(chat_id,user_id,card_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS cardpack_claims (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, claim_date TEXT NOT NULL,
+        PRIMARY KEY(chat_id,user_id,claim_date))""")
+    try:
+        conn.execute("ALTER TABLE player_settings ADD COLUMN equipped_card TEXT")
+    except sqlite3.OperationalError:
+        pass
     conn.commit()
     return conn
 
@@ -155,7 +171,9 @@ def main_menu():
         [InlineKeyboardButton("🎁 گیفت‌ها", callback_data="gifts_help"),
          InlineKeyboardButton("🎯 مأموریت‌ها", callback_data="missions_help")],
         [InlineKeyboardButton("🏆 لیگ من", callback_data="league_help"),
-         InlineKeyboardButton("⚔️ تیم‌ها", callback_data="teams_help")]
+         InlineKeyboardButton("⚔️ تیم‌ها", callback_data="teams_help")],
+        [InlineKeyboardButton("🐈 پت من", callback_data="pet_help"),
+         InlineKeyboardButton("🃏 کارت‌ها", callback_data="cards_help")]
     ])
 
 
@@ -329,7 +347,6 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🐱 راهنمای CAT POINT\n\n"
         "/menu — نمایش منو\n"
         "/balance — موجودی خودت\n"
-        "/addpoints 100 — شارژ پوینت بازیکن (فقط مدیران، با ریپلای)\n"
         "/pay 20 — انتقال ۲۰ پوینت به کسی که به پیامش ریپلای کرده‌ای\n"
         "/top — جدول برترین‌های همین گروه\n"
         "/daily — دریافت جایزه روزانه\n"
@@ -339,7 +356,9 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/gifts — راهنمای گیفت‌ها\n/giftbox — جعبه شانسی رایگان\n/equipgift gift_rose — نشان پروفایل\n"
         "/unequipgift — برداشتن نشان\n/missions — مأموریت‌ها\n/missionclaim — جایزه مأموریت\n"
         "/league — لیگ من\n/room — اتاق بازیکن\n/team — تیم‌ها\n/teamjoin نام — عضویت در تیم\n"
-        "/teamleave — خروج از تیم\n/teamtop — رتبه‌بندی تیم‌ها\n\n"
+        "/teamleave — خروج از تیم\n/teamtop — رتبه‌بندی تیم‌ها\n"
+        "/pet — دیدن پت\n/petname اسم — تغییر اسم پت\n/petfeed — غذا و ۱۰ XP رایگان روزانه\n"
+        "/cardpack — بسته کارت رایگان روزانه\n/cards — کلکسیون کارت‌ها\n/equipcard شناسه — نمایش کارت در پروفایل\n\n"
         "برای انتقال: روی پیام طرف ریپلای کن و بنویس /pay 20\n"
         "پوینت‌ها فقط امتیاز مجازی و سرگرمی هستند."
     )
@@ -414,59 +433,6 @@ async def pay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-async def addpoints_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    message = update.effective_message
-    admin = update.effective_user
-
-    if chat.type not in ("group", "supergroup"):
-        await message.reply_text("این دستور فقط داخل گروه قابل استفاده است.")
-        return
-
-    try:
-        member = await context.bot.get_chat_member(chat.id, admin.id)
-    except Exception:
-        await message.reply_text("نتوانستم دسترسی مدیریت شما را بررسی کنم.")
-        return
-
-    if member.status not in ("administrator", "creator"):
-        await message.reply_text("⛔ فقط مدیران گروه می‌توانند پوینت شارژ کنند.")
-        return
-
-    if not message.reply_to_message or not message.reply_to_message.from_user:
-        await message.reply_text("برای شارژ، روی پیام بازیکن ریپلای کن و بنویس: /addpoints 100")
-        return
-
-    target = message.reply_to_message.from_user
-    if target.is_bot:
-        await message.reply_text("نمی‌توان برای ربات پوینت شارژ کرد.")
-        return
-
-    if len(context.args) != 1:
-        await message.reply_text("فرمت درست: /addpoints 100 (با ریپلای روی پیام بازیکن)")
-        return
-
-    try:
-        amount = int(context.args[0])
-    except ValueError:
-        await message.reply_text("مقدار باید عدد صحیح باشد.")
-        return
-
-    if not 1 <= amount <= 10000:
-        await message.reply_text("مقدار شارژ باید بین ۱ تا ۱۰۰۰۰ پوینت باشد.")
-        return
-
-    ensure_player(chat.id, target)
-    change_points(chat.id, target.id, amount)
-    new_balance = get_points(chat.id, target.id)
-    await message.reply_text(
-        f"✅ شارژ پوینت انجام شد!\n"
-        f"👤 بازیکن: {target.first_name}\n"
-        f"➕ مقدار شارژ: {amount} پوینت\n"
-        f"💰 موجودی جدید: {new_balance} پوینت"
-    )
-
-
 async def top(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     with db() as conn:
@@ -518,14 +484,18 @@ async def profile_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ensure_player(chat_id, user)
     with db() as conn:
         row = conn.execute(
-            "SELECT equipped_title, equipped_gift FROM player_settings WHERE chat_id=? AND user_id=?",
+            "SELECT equipped_title, equipped_gift, equipped_card FROM player_settings WHERE chat_id=? AND user_id=?",
             (chat_id, user.id)
         ).fetchone()
+        pet = conn.execute("SELECT pet_name,pet_xp FROM pets WHERE chat_id=? AND user_id=?", (chat_id,user.id)).fetchone()
     title = SHOP_ITEMS.get(row[0], ("", 0, ""))[0] if row and row[0] else "بدون عنوان"
-    gift = SHOP_ITEMS.get(row[1], ("", 0, ""))[0] if row and len(row)>1 and row[1] else "بدون نشان"
+    gift = SHOP_ITEMS.get(row[1], ("", 0, ""))[0] if row and row[1] else "بدون نشان"
+    card = CARD_POOL.get(row[2], ("", ""))[0] if row and len(row)>2 and row[2] else "بدون کارت فعال"
+    pet_line = f"🐈 پت: {pet[0]} | سطح {pet[1] // 50 + 1}" if pet else "🐈 پت: هنوز انتخاب نشده؛ /pet"
     await update.message.reply_text(
         f"👤 پروفایل {user.first_name}\n🏅 موجودی: {get_points(chat_id, user.id)} پوینت\n"
-        f"✨ عنوان: {title}\n🎁 نشان کنار نام: {gift}\n\nبرای دیدن کلکسیون /inventory را بزن."
+        f"✨ عنوان: {title}\n🎁 نشان کنار نام: {gift}\n{pet_line}\n🃏 کارت فعال: {card}\n\n"
+        "برای کلکسیون کارت‌ها /cards را بزن."
     )
 
 async def gift_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -859,6 +829,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/teamjoin نام_تیم — عضویت\n/teamleave — خروج\n/teamtop — رتبه تیم‌ها",
             reply_markup=main_menu()
         )
+    elif data == "pet_help":
+        await query.edit_message_text("🐈 پت من\n/pet — نمایش پت\n/petname اسم — تغییر اسم\n/petfeed — غذای رایگان روزانه و ۱۰ XP", reply_markup=main_menu())
+    elif data == "cards_help":
+        await query.edit_message_text("🃏 کارت‌ها\n/cardpack — بسته رایگان روزانه\n/cards — کلکسیون\n/equipcard شناسه — نمایش در پروفایل", reply_markup=main_menu())
     elif data == "home":
         await query.edit_message_text("🐱 منوی CAT POINT", reply_markup=main_menu())
     elif data == "balance":
@@ -1483,6 +1457,113 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(msg, reply_markup=games_menu())
 
 
+CARD_POOL = {
+    "cat_ninja": ("🥷 گربه نینجا", "معمولی"),
+    "cat_king": ("👑 گربه پادشاه", "کمیاب"),
+    "space_cat": ("🚀 گربه فضایی", "کمیاب"),
+    "dragon_cat": ("🐉 گربه اژدهایی", "حماسی"),
+    "ghost_cat": ("👻 گربه شبح", "معمولی"),
+    "gold_cat": ("🌟 گربه طلایی", "افسانه‌ای"),
+    "ice_cat": ("❄️ گربه یخی", "حماسی"),
+    "pixel_cat": ("👾 گربه پیکسلی", "معمولی"),
+}
+
+async def pet_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    ensure_player(chat_id, user)
+    with db() as conn:
+        conn.execute("INSERT OR IGNORE INTO pets(chat_id,user_id) VALUES(?,?)", (chat_id,user.id))
+        pet = conn.execute("SELECT pet_name,pet_xp FROM pets WHERE chat_id=? AND user_id=?", (chat_id,user.id)).fetchone()
+    name, xp = pet
+    level = xp // 50 + 1
+    progress = xp % 50
+    await update.message.reply_text(
+        f"🐈 پت اختصاصی تو\nاسم: {name}\nسطح: {level}\nXP: {xp}\nپیشرفت سطح بعد: {progress}/50\n\n"
+        "برای تغییر اسم: /petname اسم جدید\nبرای غذا و XP رایگان: /petfeed"
+    )
+
+async def petname_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    ensure_player(chat_id, user)
+    name = " ".join(context.args).strip()
+    if not name or len(name) > 20:
+        await update.message.reply_text("اسم پت باید بین ۱ تا ۲۰ کاراکتر باشد. نمونه: /petname میمی")
+        return
+    with db() as conn:
+        conn.execute("INSERT OR IGNORE INTO pets(chat_id,user_id) VALUES(?,?)", (chat_id,user.id))
+        conn.execute("UPDATE pets SET pet_name=? WHERE chat_id=? AND user_id=?", (name,chat_id,user.id))
+    await update.message.reply_text(f"🐈 اسم پتت شد: {name}")
+
+async def petfeed_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    ensure_player(chat_id, user)
+    today = datetime.now(timezone.utc).date().isoformat()
+    with db() as conn:
+        conn.execute("INSERT OR IGNORE INTO pets(chat_id,user_id) VALUES(?,?)", (chat_id,user.id))
+        row = conn.execute("SELECT fed_date,pet_name,pet_xp FROM pets WHERE chat_id=? AND user_id=?", (chat_id,user.id)).fetchone()
+        if row[0] == today:
+            await update.message.reply_text("🍎 امروز به پتت غذا دادی! فردا دوباره می‌تونی ۱۰ XP بگیری.")
+            return
+        conn.execute("UPDATE pets SET pet_xp=pet_xp+10,fed_date=? WHERE chat_id=? AND user_id=?", (today,chat_id,user.id))
+        new_xp = row[2] + 10
+    old_level, new_level = row[2] // 50 + 1, new_xp // 50 + 1
+    msg = f"🍎 {row[1]} غذا خورد و ۱۰ XP گرفت!\nسطح فعلی: {new_level}"
+    if new_level > old_level:
+        msg += "\n🎉 پتت یک سطح ارتقا پیدا کرد!"
+    await update.message.reply_text(msg)
+
+async def cardpack_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    ensure_player(chat_id, user)
+    today = datetime.now(timezone.utc).date().isoformat()
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        claimed = conn.execute("SELECT 1 FROM cardpack_claims WHERE chat_id=? AND user_id=? AND claim_date=?", (chat_id,user.id,today)).fetchone()
+        if claimed:
+            await update.message.reply_text("🃏 بسته کارت رایگان امروزت رو گرفتی؛ فردا دوباره بیا!")
+            return
+        # Weighted rarity, but every card is a free cosmetic collectible.
+        card_id = random.choices(
+            ["cat_ninja","cat_king","space_cat","dragon_cat","ghost_cat","gold_cat","ice_cat","pixel_cat"],
+            weights=[25,15,15,7,18,3,7,10], k=1
+        )[0]
+        conn.execute("INSERT INTO cardpack_claims(chat_id,user_id,claim_date) VALUES(?,?,?)", (chat_id,user.id,today))
+        conn.execute("INSERT INTO cards(chat_id,user_id,card_id,quantity) VALUES(?,?,?,1) ON CONFLICT(chat_id,user_id,card_id) DO UPDATE SET quantity=quantity+1", (chat_id,user.id,card_id))
+    label, rarity = CARD_POOL[card_id]
+    await update.message.reply_text(f"🎁 بسته رایگان باز شد!\n\n🃏 {label}\nدرجه کمیابی: {rarity}\nبرای دیدن کارت‌ها /cards")
+
+async def cards_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    ensure_player(chat_id,user)
+    with db() as conn:
+        rows = conn.execute("SELECT card_id,quantity FROM cards WHERE chat_id=? AND user_id=? AND quantity>0 ORDER BY card_id", (chat_id,user.id)).fetchall()
+    if not rows:
+        await update.message.reply_text("🃏 هنوز کارتی نداری. بسته رایگان روزانه: /cardpack")
+        return
+    lines = ["🃏 کلکسیون کارت‌های تو:"]
+    for cid, qty in rows:
+        label, rarity = CARD_POOL.get(cid,(cid,"نامشخص"))
+        lines.append(f"• {label} ×{qty} — {rarity} — شناسه: {cid}")
+    lines.append("\nبرای نمایش کارت در پروفایل: /equipcard شناسه")
+    await update.message.reply_text("\n".join(lines))
+
+async def equipcard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    ensure_player(chat_id,user)
+    if not context.args or context.args[0] not in CARD_POOL:
+        await update.message.reply_text("شناسه کارت را وارد کن. شناسه‌ها در /cards دیده می‌شوند.")
+        return
+    cid = context.args[0]
+    with db() as conn:
+        owned = conn.execute("SELECT quantity FROM cards WHERE chat_id=? AND user_id=? AND card_id=?", (chat_id,user.id,cid)).fetchone()
+        if not owned or owned[0] < 1:
+            await update.message.reply_text("این کارت در کلکسیونت نیست؛ اول /cardpack را امتحان کن.")
+            return
+        conn.execute("INSERT INTO player_settings(chat_id,user_id,equipped_card) VALUES(?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET equipped_card=excluded.equipped_card", (chat_id,user.id,cid))
+    await update.message.reply_text(f"✨ کارت {CARD_POOL[cid][0]} روی پروفایلت فعال شد!")
+
+
+
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     log.exception("Unhandled error: %s", context.error)
 
@@ -1496,7 +1577,6 @@ def main():
     app.add_handler(CommandHandler("menu", menu))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("balance", balance))
-    app.add_handler(CommandHandler("addpoints", addpoints_cmd))
     app.add_handler(CommandHandler("pay", pay))
     app.add_handler(CommandHandler("top", top))
     app.add_handler(CommandHandler("daily", daily))
@@ -1518,6 +1598,12 @@ def main():
     app.add_handler(CommandHandler("teamjoin", teamjoin_cmd))
     app.add_handler(CommandHandler("teamleave", teamleave_cmd))
     app.add_handler(CommandHandler("teamtop", teamtop_cmd))
+    app.add_handler(CommandHandler("pet", pet_cmd))
+    app.add_handler(CommandHandler("petname", petname_cmd))
+    app.add_handler(CommandHandler("petfeed", petfeed_cmd))
+    app.add_handler(CommandHandler("cardpack", cardpack_cmd))
+    app.add_handler(CommandHandler("cards", cards_cmd))
+    app.add_handler(CommandHandler("equipcard", equipcard_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_error_handler(error_handler)
     log.info("CAT POINT is starting...")
