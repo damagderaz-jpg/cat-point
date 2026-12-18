@@ -66,6 +66,19 @@ def db():
             PRIMARY KEY (chat_id, user_id)
         )
     """)
+    # Migration: selected decorative gift shown on the player's profile
+    try:
+        conn.execute("ALTER TABLE player_settings ADD COLUMN equipped_gift TEXT")
+    except sqlite3.OperationalError:
+        pass
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS giftbox_claims (
+            chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            claim_date TEXT NOT NULL,
+            PRIMARY KEY (chat_id, user_id, claim_date)
+        )
+    """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS mission_claims (
             chat_id INTEGER NOT NULL,
@@ -179,7 +192,7 @@ def inventory_text(chat_id, user_id):
             (chat_id, user_id)
         ).fetchall()
         setting = conn.execute(
-            "SELECT equipped_title FROM player_settings WHERE chat_id=? AND user_id=?",
+            "SELECT equipped_title, equipped_gift FROM player_settings WHERE chat_id=? AND user_id=?",
             (chat_id, user_id)
         ).fetchone()
     if not rows:
@@ -322,7 +335,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/games — بازی‌ها\n"
         "/shop — فروشگاه\n/inventory — کوله‌پشتی\n/profile — پروفایل\n"
         "/gift item_id — هدیه آیتم با ریپلای\n/equip title_pro — فعال کردن عنوان\n"
-        "/gifts — راهنمای گیفت‌ها\n/missions — مأموریت‌ها\n/missionclaim — جایزه مأموریت\n"
+        "/gifts — راهنمای گیفت‌ها\n/giftbox — جعبه شانسی رایگان\n/equipgift gift_rose — نشان پروفایل\n"
+        "/unequipgift — برداشتن نشان\n/missions — مأموریت‌ها\n/missionclaim — جایزه مأموریت\n"
         "/league — لیگ من\n/room — اتاق بازیکن\n/team — تیم‌ها\n/teamjoin نام — عضویت در تیم\n"
         "/teamleave — خروج از تیم\n/teamtop — رتبه‌بندی تیم‌ها\n\n"
         "برای انتقال: روی پیام طرف ریپلای کن و بنویس /pay 20\n"
@@ -449,10 +463,16 @@ async def profile_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
     ensure_player(chat_id, user)
     with db() as conn:
-        row = conn.execute("SELECT equipped_title FROM player_settings WHERE chat_id=? AND user_id=?", (chat_id, user.id)).fetchone()
+        row = conn.execute(
+            "SELECT equipped_title, equipped_gift FROM player_settings WHERE chat_id=? AND user_id=?",
+            (chat_id, user.id)
+        ).fetchone()
     title = SHOP_ITEMS.get(row[0], ("", 0, ""))[0] if row and row[0] else "بدون عنوان"
-    await update.message.reply_text(f"👤 پروفایل {user.first_name}\n🏅 موجودی: {get_points(chat_id, user.id)} پوینت\n✨ عنوان: {title}\n\nبرای دیدن آیتم‌ها /inventory را بزن.")
-
+    gift = SHOP_ITEMS.get(row[1], ("", 0, ""))[0] if row and len(row)>1 and row[1] else "بدون نشان"
+    await update.message.reply_text(
+        f"👤 پروفایل {user.first_name}\n🏅 موجودی: {get_points(chat_id, user.id)} پوینت\n"
+        f"✨ عنوان: {title}\n🎁 نشان کنار نام: {gift}\n\nبرای دیدن کلکسیون /inventory را بزن."
+    )
 
 async def gift_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, sender = update.effective_chat.id, update.effective_user
@@ -505,7 +525,79 @@ GIFT_GUIDE = (
 )
 
 async def gifts_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(GIFT_GUIDE, parse_mode="HTML")
+    await update.message.reply_text(
+        GIFT_GUIDE + "\n\n🎁 جعبه شانسی رایگان: /giftbox\n"
+        "برای انتخاب نشان پروفایل: /equipgift gift_rose\n"
+        "برای برداشتن نشان: /unequipgift",
+        parse_mode="HTML"
+    )
+
+
+async def giftbox_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    ensure_player(chat_id, user)
+    today = datetime.now(timezone.utc).date().isoformat()
+    # All prizes are cosmetic collection items; the box is free.
+    pool = ["gift_rose", "gift_heart", "gift_star", "gift_teddy", "gift_crown"]
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        claimed = conn.execute(
+            "SELECT 1 FROM giftbox_claims WHERE chat_id=? AND user_id=? AND claim_date=?",
+            (chat_id, user.id, today)
+        ).fetchone()
+        if claimed:
+            await update.message.reply_text("🎁 جعبه شانسی امروزت رو قبلاً باز کردی؛ فردا دوباره امتحان کن!")
+            return
+        item_id = random.choice(pool)
+        conn.execute(
+            "INSERT INTO giftbox_claims(chat_id,user_id,claim_date) VALUES(?,?,?)",
+            (chat_id, user.id, today)
+        )
+        conn.execute(
+            "INSERT INTO inventory(chat_id,user_id,item_id,quantity) VALUES(?,?,?,1) "
+            "ON CONFLICT(chat_id,user_id,item_id) DO UPDATE SET quantity=quantity+1",
+            (chat_id, user.id, item_id)
+        )
+    await update.message.reply_text(
+        f"🎉 جعبه شانسی باز شد!\n\n✨ جایزه تو: {SHOP_ITEMS[item_id][0]}\n"
+        "به کلکسیونت اضافه شد.\nبرای نمایش در پروفایل: /equipgift " + item_id
+    )
+
+
+async def equipgift_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    if not context.args:
+        await update.message.reply_text("شناسه گیفت رو وارد کن؛ مثال: /equipgift gift_rose")
+        return
+    item_id = context.args[0]
+    if item_id not in SHOP_ITEMS or SHOP_ITEMS[item_id][2] != "gift":
+        await update.message.reply_text("این شناسه، گیفت قابل نمایش نیست. از /gifts راهنما بگیر.")
+        return
+    with db() as conn:
+        row = conn.execute(
+            "SELECT quantity FROM inventory WHERE chat_id=? AND user_id=? AND item_id=?",
+            (chat_id, user.id, item_id)
+        ).fetchone()
+        if not row or row[0] < 1:
+            await update.message.reply_text("این گیفت رو توی کلکسیونت نداری؛ اول /giftbox رو امتحان کن.")
+            return
+        conn.execute(
+            "INSERT INTO player_settings(chat_id,user_id,equipped_gift) VALUES(?,?,?) "
+            "ON CONFLICT(chat_id,user_id) DO UPDATE SET equipped_gift=excluded.equipped_gift",
+            (chat_id, user.id, item_id)
+        )
+    await update.message.reply_text(f"✨ نشان پروفایلت تغییر کرد: {SHOP_ITEMS[item_id][0]}\nبا /profile ببینش!")
+
+
+async def unequipgift_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id, user = update.effective_chat.id, update.effective_user
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO player_settings(chat_id,user_id,equipped_gift) VALUES(?,?,NULL) "
+            "ON CONFLICT(chat_id,user_id) DO UPDATE SET equipped_gift=NULL",
+            (chat_id, user.id)
+        )
+    await update.message.reply_text("✅ نشان گیفت از پروفایلت برداشته شد.")
 
 async def missions_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
@@ -561,7 +653,7 @@ async def room_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     points = get_points(chat_id, user.id)
     with db() as conn:
         title = conn.execute(
-            "SELECT equipped_title FROM player_settings WHERE chat_id=? AND user_id=?",
+            "SELECT equipped_title, equipped_gift FROM player_settings WHERE chat_id=? AND user_id=?",
             (chat_id, user.id)
         ).fetchone()
         items = conn.execute(
@@ -574,10 +666,11 @@ async def room_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (chat_id, user.id)
         ).fetchone()
     title_name = SHOP_ITEMS.get(title[0], ("بدون عنوان",0,""))[0] if title and title[0] else "بدون عنوان"
+    gift_name = SHOP_ITEMS.get(title[1], ("بدون نشان",0,""))[0] if title and len(title)>1 and title[1] else "بدون نشان"
     item_lines = [f"• {SHOP_ITEMS.get(i,(i,0,''))[0]} × {q}" for i,q in items] or ["• هنوز آیتمی نداری"]
     await update.message.reply_text(
         f"🏠 <b>اتاق بازیکن: {user.first_name}</b>\n"
-        f"🏅 {points} پوینت | {league_for(points)}\n✨ عنوان: {title_name}\n"
+        f"🏅 {points} پوینت | {league_for(points)}\n✨ عنوان: {title_name}\n🎁 نشان کنار نام: {gift_name}\n"
         f"⚔️ تیم: {team[0] if team else 'بدون تیم'}\n\n🎒 کلکسیون:\n" + "\n".join(item_lines),
         parse_mode="HTML"
     )
@@ -1359,6 +1452,9 @@ def main():
     app.add_handler(CommandHandler("gift", gift_item))
     app.add_handler(CommandHandler("equip", equip_item))
     app.add_handler(CommandHandler("gifts", gifts_cmd))
+    app.add_handler(CommandHandler("giftbox", giftbox_cmd))
+    app.add_handler(CommandHandler("equipgift", equipgift_cmd))
+    app.add_handler(CommandHandler("unequipgift", unequipgift_cmd))
     app.add_handler(CommandHandler("missions", missions_cmd))
     app.add_handler(CommandHandler("missionclaim", mission_claim))
     app.add_handler(CommandHandler("league", league_cmd))
