@@ -2,11 +2,16 @@ import os
 import sqlite3
 import random
 import logging
+from io import BytesIO
 from datetime import datetime, timezone, timedelta
 
 from telegram import (
     Update, InlineKeyboardButton, InlineKeyboardMarkup
 )
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+import arabic_reshaper
+from bidi.algorithm import get_display
+
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
     ContextTypes
@@ -482,6 +487,67 @@ async def inventory_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(inventory_text(update.effective_chat.id, update.effective_user.id), parse_mode="Markdown")
 
 
+def _profile_rtl(value):
+    """Shape Persian text for Pillow rendering."""
+    return get_display(arabic_reshaper.reshape(str(value)))
+
+
+def _profile_font(size, bold=False):
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+
+def _make_profile_card(user, points, title, gift, pet_line, card, avatar_bytes):
+    width, height = 1200, 700
+    canvas = Image.new("RGB", (width, height), (18, 24, 39))
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((24, 24, width-24, height-24), radius=42, fill=(29, 39, 59), outline=(104, 187, 176), width=5)
+    draw.rounded_rectangle((52, 52, width-52, 190), radius=30, fill=(42, 57, 82))
+    title_font = _profile_font(54, True)
+    heading_font = _profile_font(38, True)
+    body_font = _profile_font(31)
+    small_font = _profile_font(25)
+    draw.text((width-95, 92), _profile_rtl("کارت بازیکن CAT POINT"), font=title_font, fill=(245, 220, 150), anchor="ra")
+
+    # Telegram avatar, with a safe fallback when the account has no public photo.
+    avatar_box = (80, 235, 400, 555)
+    try:
+        avatar = Image.open(BytesIO(avatar_bytes)).convert("RGB")
+        avatar = ImageOps.fit(avatar, (300, 300))
+    except Exception:
+        avatar = Image.new("RGB", (300, 300), (75, 96, 125))
+        ad = ImageDraw.Draw(avatar)
+        ad.text((150, 150), "CAT", font=_profile_font(58, True), fill="white", anchor="mm")
+    mask = Image.new("L", (300, 300), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, 300, 300), radius=48, fill=255)
+    canvas.paste(avatar, (90, 245), mask)
+    draw.rounded_rectangle((80, 235, 400, 555), radius=54, outline=(245, 220, 150), width=6)
+
+    name = user.first_name or "بازیکن"
+    if user.last_name:
+        name += " " + user.last_name
+    draw.text((width-90, 245), _profile_rtl(name), font=heading_font, fill=(255,255,255), anchor="ra")
+    draw.text((width-90, 315), _profile_rtl(f"موجودی: {points} پوینت"), font=body_font, fill=(245,220,150), anchor="ra")
+    draw.text((width-90, 375), _profile_rtl(f"عنوان: {title}"), font=body_font, fill=(225,235,245), anchor="ra")
+    draw.text((width-90, 435), _profile_rtl(f"نشان: {gift}"), font=body_font, fill=(225,235,245), anchor="ra")
+    draw.text((width-90, 495), _profile_rtl(pet_line), font=body_font, fill=(225,235,245), anchor="ra")
+    draw.text((width-90, 555), _profile_rtl(f"کارت فعال: {card}"), font=body_font, fill=(225,235,245), anchor="ra")
+    draw.text((width//2, 635), _profile_rtl("برای دیدن جزئیات بیشتر از دستورهای بات استفاده کن 🐾"), font=small_font, fill=(160,190,205), anchor="mm")
+    output = BytesIO()
+    canvas.save(output, format="PNG", optimize=True)
+    output.seek(0)
+    output.name = "cat_point_profile.png"
+    return output
+
+
 async def profile_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, user = update.effective_chat.id, update.effective_user
     ensure_player(chat_id, user)
@@ -494,12 +560,35 @@ async def profile_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     title = SHOP_ITEMS.get(row[0], ("", 0, ""))[0] if row and row[0] else "بدون عنوان"
     gift = SHOP_ITEMS.get(row[1], ("", 0, ""))[0] if row and row[1] else "بدون نشان"
     card = CARD_POOL.get(row[2], ("", ""))[0] if row and len(row)>2 and row[2] else "بدون کارت فعال"
-    pet_line = f"🐈 پت: {pet[0]} | سطح {pet[1] // 50 + 1}" if pet else "🐈 پت: هنوز انتخاب نشده؛ /pet"
-    await update.message.reply_text(
-        f"👤 پروفایل {user.first_name}\n🏅 موجودی: {get_points(chat_id, user.id)} پوینت\n"
-        f"✨ عنوان: {title}\n🎁 نشان کنار نام: {gift}\n{pet_line}\n🃏 کارت فعال: {card}\n\n"
-        "برای کلکسیون کارت‌ها /cards را بزن."
-    )
+    pet_line = f"پت: {pet[0]} | سطح {pet[1] // 50 + 1}" if pet else "پت: هنوز انتخاب نشده"
+    points = get_points(chat_id, user.id)
+
+    avatar_bytes = None
+    try:
+        photos = await context.bot.get_user_profile_photos(user.id, limit=1)
+        if photos.total_count and photos.photos:
+            photo_file = await context.bot.get_file(photos.photos[0][-1].file_id)
+            avatar_stream = BytesIO()
+            await photo_file.download_to_memory(out=avatar_stream)
+            avatar_bytes = avatar_stream.getvalue()
+    except Exception:
+        log.exception("Could not fetch Telegram profile photo for user %s", user.id)
+
+    if not avatar_bytes:
+        await update.message.reply_text(
+            f"👤 پروفایل {user.first_name}\n🏅 موجودی: {points} پوینت\n✨ عنوان: {title}\n🎁 نشان: {gift}\n🐈 {pet_line}\n🃏 کارت فعال: {card}\n\nبرای نمایش عکس، یک عکس پروفایل تلگرام تنظیم کن و دوباره /profile را بزن."
+        )
+        return
+
+    try:
+        card_image = _make_profile_card(user, points, title, gift, pet_line, card, avatar_bytes)
+        await update.message.reply_photo(
+            photo=card_image,
+            caption=f"😼 پروفایل {user.first_name}\n🏅 {points} پوینت | 🐾 CAT POINT"
+        )
+    except Exception:
+        log.exception("Could not create profile card")
+        await update.message.reply_text("فعلاً ساخت کارت تصویری انجام نشد؛ کمی بعد دوباره /profile رو امتحان کن.")
 
 async def gift_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id, sender = update.effective_chat.id, update.effective_user
