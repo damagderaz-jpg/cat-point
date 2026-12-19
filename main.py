@@ -1,9 +1,8 @@
 
 import os
 import sqlite3
-import random
 import logging
-import time
+import random
 from datetime import datetime, date
 
 from telegram import (
@@ -14,1244 +13,759 @@ from telegram.ext import (
     ContextTypes
 )
 
-# ==================================================
-# CAT BOT - CAT WORLD
-# ==================================================
+# ================= CONFIG =================
 
 TOKEN = os.getenv("BOT_TOKEN", "")
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
-DB = "cat_world.db"
+DB = "cat_bot.db"
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("CATBOT")
 
-# ==================================================
-# DATABASE
-# ==================================================
+# ================= GIFTS =================
 
-def db():
-    con = sqlite3.connect(DB, timeout=20)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA foreign_keys=ON")
-    return con
+GIFTS = {
+    "cat": {
+        "name": "🐱 کت معمولی",
+        "price": 50,
+        "points": 5
+    },
+    "cute": {
+        "name": "😻 کت ناز",
+        "price": 100,
+        "points": 10
+    },
+    "gold": {
+        "name": "🐈 کت طلایی",
+        "price": 250,
+        "points": 25
+    },
+    "royal": {
+        "name": "👑 کت سلطنتی",
+        "price": 500,
+        "points": 50
+    },
+    "diamond": {
+        "name": "💎 کت الماسی",
+        "price": 1000,
+        "points": 100
+    }
+}
+
+# ================= DATABASE =================
+
+def connect():
+    db = sqlite3.connect(DB)
+    db.row_factory = sqlite3.Row
+    return db
 
 
 def init_db():
-    con = db()
-
-    con.executescript("""
-    CREATE TABLE IF NOT EXISTS users(
-        uid INTEGER PRIMARY KEY,
-        name TEXT,
-        coins INTEGER NOT NULL DEFAULT 100,
-        bank INTEGER NOT NULL DEFAULT 0,
-        xp INTEGER NOT NULL DEFAULT 0,
-        level INTEGER NOT NULL DEFAULT 1,
-        cat_name TEXT DEFAULT 'Mimi',
-        cat_level INTEGER DEFAULT 1,
-        happiness INTEGER DEFAULT 80,
-        energy INTEGER DEFAULT 80,
-        food INTEGER DEFAULT 5,
-        home_level INTEGER DEFAULT 1,
-        factory_level INTEGER DEFAULT 1,
-        vip INTEGER DEFAULT 0,
-        joined TEXT,
-        daily TEXT DEFAULT '',
-        work_time INTEGER DEFAULT 0,
-        banned INTEGER DEFAULT 0
-    );
-
-    CREATE TABLE IF NOT EXISTS inventory(
-        uid INTEGER,
-        item TEXT,
-        quantity INTEGER DEFAULT 0,
-        PRIMARY KEY(uid,item),
-        FOREIGN KEY(uid) REFERENCES users(uid)
-    );
-
-    CREATE TABLE IF NOT EXISTS friends(
-        uid INTEGER,
-        friend INTEGER,
-        PRIMARY KEY(uid,friend)
-    );
-
-    CREATE TABLE IF NOT EXISTS transactions(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        uid INTEGER,
-        amount INTEGER,
-        reason TEXT,
-        created TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS quests(
-        uid INTEGER,
-        quest TEXT,
-        progress INTEGER DEFAULT 0,
-        completed INTEGER DEFAULT 0,
-        day TEXT,
-        PRIMARY KEY(uid,quest,day)
-    );
-
-    CREATE TABLE IF NOT EXISTS collection(
-        uid INTEGER,
-        item TEXT,
-        quantity INTEGER DEFAULT 0,
-        PRIMARY KEY(uid,item)
-    );
-
-    CREATE TABLE IF NOT EXISTS settings(
-        key TEXT PRIMARY KEY,
-        value TEXT
-    );
+    db = connect()
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY,
+            username TEXT,
+            name TEXT,
+            coins INTEGER DEFAULT 100,
+            points INTEGER DEFAULT 0,
+            level INTEGER DEFAULT 1,
+            joined TEXT,
+            daily TEXT DEFAULT '',
+            banned INTEGER DEFAULT 0
+        )
     """)
-
-    con.commit()
-    con.close()
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS gifts_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender INTEGER,
+            receiver INTEGER,
+            gift TEXT,
+            points INTEGER,
+            created TEXT
+        )
+    """)
+    db.commit()
+    db.close()
 
 
 def register(user):
-    con = db()
-    con.execute("""
-        INSERT OR IGNORE INTO users(uid,name,joined)
-        VALUES(?,?,?)
-    """, (user.id, user.first_name or "Player",
-          datetime.now().isoformat()))
-    con.execute(
-        "UPDATE users SET name=? WHERE uid=?",
-        (user.first_name or "Player", user.id)
-    )
-    con.commit()
-    con.close()
+    db = connect()
+    db.execute("""
+        INSERT INTO users (id, username, name, joined)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+        username=excluded.username,
+        name=excluded.name
+    """, (
+        user.id,
+        user.username or "",
+        user.first_name or "Cat",
+        date.today().isoformat()
+    ))
+    db.commit()
+    db.close()
 
 
 def get_user(uid):
-    con = db()
-    result = con.execute(
-        "SELECT * FROM users WHERE uid=?", (uid,)
+    db = connect()
+    user = db.execute(
+        "SELECT * FROM users WHERE id=?", (uid,)
     ).fetchone()
-    con.close()
-    return result
+    db.close()
+    return user
 
 
-def active(uid):
-    u = get_user(uid)
-    return u is not None and not u["banned"]
-
-
-def transaction(uid, amount, reason):
-    con = db()
-    try:
-        con.execute("BEGIN IMMEDIATE")
-        user = con.execute(
-            "SELECT coins FROM users WHERE uid=?", (uid,)
-        ).fetchone()
-
-        if not user or user["coins"] + amount < 0:
-            con.rollback()
-            return False
-
-        con.execute(
-            "UPDATE users SET coins=coins+? WHERE uid=?",
-            (amount, uid)
-        )
-        con.execute("""
-            INSERT INTO transactions(uid,amount,reason,created)
-            VALUES(?,?,?,?)
-        """, (uid, amount, reason, datetime.now().isoformat()))
-
-        con.commit()
-        return True
-    except Exception:
-        con.rollback()
-        raise
-    finally:
-        con.close()
-
-
-def add_xp(uid, amount):
-    con = db()
-    con.execute("BEGIN IMMEDIATE")
-    user = con.execute(
-        "SELECT xp,level FROM users WHERE uid=?", (uid,)
-    ).fetchone()
-
-    if not user:
-        con.rollback()
-        con.close()
-        return
-
-    xp = user["xp"] + amount
-    level = user["level"]
-
-    while xp >= level * 100:
-        xp -= level * 100
-        level += 1
-        con.execute(
-            "UPDATE users SET coins=coins+50 WHERE uid=?", (uid,)
-        )
-
-    con.execute(
-        "UPDATE users SET xp=?,level=? WHERE uid=?",
-        (xp, level, uid)
+def change_coins(uid, amount):
+    db = connect()
+    db.execute(
+        "UPDATE users SET coins=coins+? WHERE id=?",
+        (amount, uid)
     )
-    con.commit()
-    con.close()
+    db.commit()
+    db.close()
 
 
-def item_add(uid, item, amount):
-    con = db()
-    con.execute("""
-        INSERT INTO inventory(uid,item,quantity)
-        VALUES(?,?,?)
-        ON CONFLICT(uid,item)
-        DO UPDATE SET quantity=quantity+excluded.quantity
-    """, (uid, item, amount))
-    con.commit()
-    con.close()
+def change_points(uid, amount):
+    db = connect()
+    db.execute(
+        "UPDATE users SET points=points+? WHERE id=?",
+        (amount, uid)
+    )
+    db.commit()
+    db.close()
 
 
-def item_count(uid, item):
-    con = db()
-    row = con.execute(
-        "SELECT quantity FROM inventory WHERE uid=? AND item=?",
-        (uid, item)
-    ).fetchone()
-    con.close()
-    return row["quantity"] if row else 0
+def is_banned(uid):
+    user = get_user(uid)
+    return bool(user and user["banned"])
 
 
-def collection_add(uid, item):
-    con = db()
-    con.execute("""
-        INSERT INTO collection(uid,item,quantity)
-        VALUES(?,?,1)
-        ON CONFLICT(uid,item)
-        DO UPDATE SET quantity=quantity+1
-    """, (uid, item))
-    con.commit()
-    con.close()
+def owner(uid):
+    return uid == OWNER_ID
 
 
-def quest(uid, name, reward=20):
-    today = date.today().isoformat()
-    con = db()
+# ================= MENUS =================
 
-    row = con.execute("""
-        SELECT completed FROM quests
-        WHERE uid=? AND quest=? AND day=?
-    """, (uid, name, today)).fetchone()
-
-    if row and row["completed"]:
-        con.close()
-        return False
-
-    con.execute("""
-        INSERT INTO quests(uid,quest,progress,completed,day)
-        VALUES(?,?,1,1,?)
-        ON CONFLICT(uid,quest,day)
-        DO UPDATE SET progress=1,completed=1
-    """, (uid, name, today))
-
-    con.commit()
-    con.close()
-
-    transaction(uid, reward, "quest:" + name)
-    add_xp(uid, 10)
-    return True
-
-
-# ==================================================
-# KEYBOARDS
-# ==================================================
-
-def menu():
+def main_keyboard():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🌆 شهر", callback_data="city"),
-            InlineKeyboardButton("🐱 گربه", callback_data="cat")
-        ],
-        [
             InlineKeyboardButton("👤 پروفایل", callback_data="profile"),
-            InlineKeyboardButton("👛 کیف پول", callback_data="wallet")
+            InlineKeyboardButton("💰 کیف پول", callback_data="wallet")
         ],
         [
-            InlineKeyboardButton("🏦 بانک", callback_data="bank"),
-            InlineKeyboardButton("🏠 خانه", callback_data="home")
+            InlineKeyboardButton("🎁 گیفت‌ها", callback_data="gifts"),
+            InlineKeyboardButton("🛍 فروشگاه", callback_data="shop")
         ],
         [
-            InlineKeyboardButton("🏭 کارخانه", callback_data="factory"),
-            InlineKeyboardButton("🎣 ماهیگیری", callback_data="fish")
+            InlineKeyboardButton("🏆 رتبه‌بندی", callback_data="top"),
+            InlineKeyboardButton("🐱 گربه من", callback_data="mycat")
         ],
         [
-            InlineKeyboardButton("🛒 بازار", callback_data="market"),
-            InlineKeyboardButton("🎒 کلکسیون", callback_data="collection")
+            InlineKeyboardButton("🎯 جایزه روزانه", callback_data="daily"),
+            InlineKeyboardButton("📜 راهنما", callback_data="help")
         ],
         [
-            InlineKeyboardButton("👥 دوستان", callback_data="friends"),
-            InlineKeyboardButton("📋 مأموریت", callback_data="quests")
-        ],
-        [
-            InlineKeyboardButton("🎮 بازی", callback_data="game"),
-            InlineKeyboardButton("💎 VIP", callback_data="vip")
-        ],
-        [
-            InlineKeyboardButton("🏆 برترین‌ها", callback_data="top")
+            InlineKeyboardButton("👑 پنل مدیریت", callback_data="admin")
         ]
     ])
 
 
-def back():
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton("🏠 منوی اصلی", callback_data="menu")
-    ]])
+def back_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔙 بازگشت", callback_data="home")]
+    ])
 
 
-# ==================================================
-# START
-# ==================================================
+# ================= START =================
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     register(user)
 
-    if not active(user.id):
-        await update.message.reply_text("⛔ دسترسی شما محدود است.")
+    if is_banned(user.id):
+        await update.message.reply_text("🚫 حساب شما مسدود شده است.")
         return
 
     await update.message.reply_text(
-        f"🐱 سلام {user.first_name}!\n\n"
-        "به CAT WORLD خوش آمدی!\n"
-        "اینجا شهر مجازی خودت را بساز.",
-        reply_markup=menu()
+        f"😻 سلام {user.first_name}!\n\n"
+        "به دنیای CAT BOT خوش اومدی!\n"
+        "اینجا می‌تونی گیفت بفرستی، پوینت جمع کنی "
+        "و با بقیه رقابت کنی. 🐾",
+        reply_markup=main_keyboard()
     )
 
 
-async def menu_command(update, context):
-    if not active(update.effective_user.id):
+# ================= PROFILE =================
+
+async def profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    user = get_user(uid)
+
+    if not user:
         return
-    await update.message.reply_text("🏠 منوی اصلی", reply_markup=menu())
+
+    text = (
+        "👤 پروفایل شما\n\n"
+        f"🐱 نام: {user['name']}\n"
+        f"🆔 آیدی: {uid}\n"
+        f"💰 سکه: {user['coins']}\n"
+        f"⭐ پوینت: {user['points']}\n"
+        f"🏅 سطح: {user['level']}\n"
+        f"📅 عضویت: {user['joined']}"
+    )
+
+    await update.message.reply_text(text)
 
 
-# ==================================================
-# PROFILE
-# ==================================================
+# ================= WALLET =================
 
-async def profile(update, context):
-    u = get_user(update.effective_user.id)
-    if not u:
-        return
+async def wallet(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = get_user(update.effective_user.id)
 
     await update.message.reply_text(
-        f"👤 پروفایل {u['name']}\n\n"
-        f"🪙 سکه: {u['coins']:,}\n"
-        f"🏦 بانک: {u['bank']:,}\n"
-        f"⭐ سطح: {u['level']}\n"
-        f"✨ XP: {u['xp']}\n"
-        f"🐱 گربه: {u['cat_name']}\n"
-        f"💎 VIP: {'فعال' if u['vip'] else 'غیرفعال'}"
+        "💰 کیف پول CAT\n\n"
+        f"🪙 سکه‌ها: {user['coins']}\n"
+        f"⭐ پوینت‌ها: {user['points']}"
     )
 
 
-async def rename(update, context):
-    if not context.args:
-        await update.message.reply_text("/rename اسم_گربه")
+# ================= SHOP =================
+
+async def shop(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = "🛍 فروشگاه گیفت CAT\n\n"
+
+    for key, gift in GIFTS.items():
+        text += (
+            f"{gift['name']}\n"
+            f"💰 قیمت: {gift['price']} سکه\n"
+            f"⭐ امتیاز گیرنده: {gift['points']}\n"
+            f"دستور خرید و ارسال: /cat @username {key}\n\n"
+        )
+
+    await update.message.reply_text(text)
+
+
+# ================= SEND CAT =================
+
+async def send_cat(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    sender = update.effective_user
+    register(sender)
+
+    if is_banned(sender.id):
         return
 
-    name = " ".join(context.args)
-    if len(name) > 20:
-        await update.message.reply_text("نام حداکثر ۲۰ حرف باشد.")
+    if len(context.args) != 2:
+        await update.message.reply_text(
+            "🐱 روش ارسال کت:\n"
+            "/cat @username cat\n\n"
+            "انواع کت:\n"
+            "cat / cute / gold / royal / diamond"
+        )
         return
 
-    con = db()
-    con.execute(
-        "UPDATE users SET cat_name=? WHERE uid=?",
-        (name, update.effective_user.id)
+    target_name = context.args[0].replace("@", "").lower()
+    gift_key = context.args[1].lower()
+
+    if gift_key not in GIFTS:
+        await update.message.reply_text("❌ این گیفت وجود ندارد.")
+        return
+
+    if not target_name:
+        return
+
+    db = connect()
+    receiver = db.execute(
+        "SELECT * FROM users WHERE LOWER(username)=?",
+        (target_name,)
+    ).fetchone()
+
+    if not receiver:
+        db.close()
+        await update.message.reply_text(
+            "❌ کاربر پیدا نشد.\n"
+            "گیرنده باید حداقل یک بار بات را /start کرده باشد."
+        )
+        return
+
+    if receiver["id"] == sender.id:
+        db.close()
+        await update.message.reply_text("❌ نمی‌تونی به خودت کت بدی!")
+        return
+
+    if receiver["banned"]:
+        db.close()
+        await update.message.reply_text("❌ این کاربر مسدود شده است.")
+        return
+
+    gift = GIFTS[gift_key]
+    sender_data = db.execute(
+        "SELECT coins FROM users WHERE id=?", (sender.id,)
+    ).fetchone()
+
+    if not sender_data or sender_data["coins"] < gift["price"]:
+        db.close()
+        await update.message.reply_text("❌ سکه کافی نداری!")
+        return
+
+    # Atomic purchase + points + history
+    try:
+        db.execute("BEGIN IMMEDIATE")
+
+        db.execute(
+            "UPDATE users SET coins=coins-? WHERE id=?",
+            (gift["price"], sender.id)
+        )
+
+        db.execute(
+            "UPDATE users SET points=points+? WHERE id=?",
+            (gift["points"], receiver["id"])
+        )
+
+        db.execute("""
+            INSERT INTO gifts_history
+            (sender, receiver, gift, points, created)
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            sender.id,
+            receiver["id"],
+            gift_key,
+            gift["points"],
+            datetime.now().isoformat()
+        ))
+
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        db.close()
+        await update.message.reply_text("❌ ارسال گیفت ناموفق بود.")
+        return
+
+    db.close()
+
+    await update.message.reply_text(
+        f"🎁 گیفت با موفقیت ارسال شد!\n\n"
+        f"🐱 گیفت: {gift['name']}\n"
+        f"👤 گیرنده: @{target_name}\n"
+        f"⭐ پوینت دریافتی گیرنده: +{gift['points']}"
     )
-    con.commit()
-    con.close()
-    await update.message.reply_text(f"🐱 نام گربه شد: {name}")
+
+    try:
+        await context.bot.send_message(
+            chat_id=receiver["id"],
+            text=(
+                "🎉 یک گیفت جدید دریافت کردی!\n\n"
+                f"🎁 هدیه: {gift['name']}\n"
+                f"⭐ پوینت دریافت‌شده: +{gift['points']}\n"
+                f"🐱 فرستنده: {sender.first_name}"
+            )
+        )
+    except Exception:
+        pass
 
 
-# ==================================================
-# OWNER PANEL
-# ==================================================
+# ================= DAILY =================
 
-def owner(uid):
-    return OWNER_ID != 0 and uid == OWNER_ID
+async def daily(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    db = connect()
+
+    user = db.execute(
+        "SELECT daily FROM users WHERE id=?", (uid,)
+    ).fetchone()
+
+    today = date.today().isoformat()
+
+    if user["daily"] == today:
+        db.close()
+        await update.message.reply_text(
+            "⏳ جایزه امروزت رو قبلاً گرفتی!"
+        )
+        return
+
+    reward = 100
+
+    db.execute(
+        "UPDATE users SET coins=coins+?, daily=? WHERE id=?",
+        (reward, today, uid)
+    )
+    db.commit()
+    db.close()
+
+    await update.message.reply_text(
+        f"🎉 جایزه روزانه دریافت شد!\n🪙 +{reward} سکه"
+    )
 
 
-async def admin(update, context):
+# ================= LEADERBOARD =================
+
+async def top(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    db = connect()
+    users = db.execute("""
+        SELECT name, points FROM users
+        ORDER BY points DESC LIMIT 10
+    """).fetchall()
+    db.close()
+
+    text = "🏆 برترین کاربران CAT\n\n"
+
+    for i, user in enumerate(users, 1):
+        text += f"{i}. {user['name']} — ⭐ {user['points']}\n"
+
+    await update.message.reply_text(text)
+
+
+# ================= GIFT HISTORY =================
+
+async def history(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    db = connect()
+
+    rows = db.execute("""
+        SELECT sender, receiver, gift, points, created
+        FROM gifts_history
+        WHERE sender=? OR receiver=?
+        ORDER BY id DESC LIMIT 15
+    """, (uid, uid)).fetchall()
+
+    db.close()
+
+    if not rows:
+        await update.message.reply_text("📭 هنوز گیفتی ثبت نشده.")
+        return
+
+    text = "📜 تاریخچه گیفت‌ها\n\n"
+
+    for row in rows:
+        gift = GIFTS.get(row["gift"], {}).get("name", row["gift"])
+        direction = "ارسال کردی" if row["sender"] == uid else "دریافت کردی"
+        text += f"{gift} — {direction} — ⭐ {row['points']} پوینت\n"
+
+    await update.message.reply_text(text)
+
+
+# ================= ADMIN =================
+
+async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
 
     if not owner(uid):
-        await update.message.reply_text("⛔ دسترسی مالک لازم است.")
+        await update.message.reply_text("⛔ دسترسی ندارید.")
         return
 
-    con = db()
-    total = con.execute(
+    db = connect()
+    count = db.execute(
         "SELECT COUNT(*) FROM users"
     ).fetchone()[0]
-    coins = con.execute(
-        "SELECT COALESCE(SUM(coins),0) FROM users"
-    ).fetchone()[0]
-    banned = con.execute(
-        "SELECT COUNT(*) FROM users WHERE banned=1"
-    ).fetchone()[0]
-    con.close()
+    coins = db.execute(
+        "SELECT SUM(coins) FROM users"
+    ).fetchone()[0] or 0
+    points = db.execute(
+        "SELECT SUM(points) FROM users"
+    ).fetchone()[0] or 0
+    db.close()
 
     await update.message.reply_text(
         "👑 پنل مدیریت CAT BOT\n\n"
-        f"👥 کاربران: {total}\n"
-        f"🪙 مجموع سکه: {coins:,}\n"
-        f"🚫 مسدودها: {banned}\n\n"
-        "دستورات مالک:\n"
-        "/mycoins مقدار\n"
-        "/give آیدی مقدار\n"
-        "/take آیدی مقدار\n"
-        "/ban آیدی\n"
-        "/unban آیدی\n"
-        "/broadcast متن\n"
-        "/stats"
+        f"👥 کاربران: {count}\n"
+        f"🪙 مجموع سکه‌ها: {coins}\n"
+        f"⭐ مجموع پوینت‌ها: {points}\n\n"
+        "دستورات مدیریت:\n"
+        "/givecoins USER_ID AMOUNT\n"
+        "/givepoints USER_ID AMOUNT\n"
+        "/takecoins USER_ID AMOUNT\n"
+        "/ban USER_ID\n"
+        "/unban USER_ID"
     )
 
 
-async def mycoins(update, context):
-    uid = update.effective_user.id
-
-    if not owner(uid):
-        await update.message.reply_text("⛔ فقط مالک.")
+async def givecoins(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not owner(update.effective_user.id):
         return
 
-    if not context.args:
-        u = get_user(uid)
+    if len(context.args) != 2:
         await update.message.reply_text(
-            "👑 شارژ حساب مالک\n\n"
-            f"موجودی: {u['coins']:,} سکه\n\n"
-            "مثال:\n/mycoins 1000000"
+            "/givecoins USER_ID AMOUNT"
         )
         return
 
     try:
-        amount = int(context.args[0])
+        uid, amount = map(int, context.args)
+        if amount <= 0:
+            raise ValueError()
     except ValueError:
-        await update.message.reply_text("عدد معتبر وارد کن.")
+        await update.message.reply_text("❌ اطلاعات نامعتبر است.")
         return
 
-    if not 0 < amount <= 10**12:
-        await update.message.reply_text("مقدار نامعتبر است.")
+    if not get_user(uid):
+        await update.message.reply_text("❌ کاربر پیدا نشد.")
         return
 
-    transaction(uid, amount, "owner_mint")
-
+    change_coins(uid, amount)
     await update.message.reply_text(
-        "👑 شارژ موفق!\n\n"
-        f"🪙 اضافه شد: {amount:,}\n"
-        f"💰 موجودی: {get_user(uid)['coins']:,}"
+        f"✅ {amount} سکه به کاربر {uid} اضافه شد."
     )
 
 
-async def give(update, context):
+async def givepoints(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not owner(update.effective_user.id):
         return
 
-    try:
-        target = int(context.args[0])
-        amount = int(context.args[1])
-    except (ValueError, IndexError):
-        await update.message.reply_text("/give USER_ID AMOUNT")
-        return
-
-    if amount <= 0 or amount > 10**9 or not get_user(target):
-        await update.message.reply_text("اطلاعات نامعتبر است.")
-        return
-
-    if transaction(target, amount, "owner_gift"):
+    if len(context.args) != 2:
         await update.message.reply_text(
-            f"✅ {amount:,} سکه به {target} داده شد."
+            "/givepoints USER_ID AMOUNT"
         )
-
-
-async def take(update, context):
-    if not owner(update.effective_user.id):
         return
 
     try:
-        target = int(context.args[0])
-        amount = int(context.args[1])
-    except (ValueError, IndexError):
-        await update.message.reply_text("/take USER_ID AMOUNT")
+        uid, amount = map(int, context.args)
+        if amount <= 0:
+            raise ValueError()
+    except ValueError:
+        await update.message.reply_text("❌ اطلاعات نامعتبر است.")
         return
 
-    if amount <= 0 or not get_user(target):
-        await update.message.reply_text("اطلاعات نامعتبر است.")
+    if not get_user(uid):
+        await update.message.reply_text("❌ کاربر پیدا نشد.")
         return
 
-    if transaction(target, -amount, "owner_take"):
-        await update.message.reply_text("✅ سکه‌ها کسر شدند.")
-    else:
-        await update.message.reply_text("موجودی کاربر کافی نیست.")
+    change_points(uid, amount)
+    await update.message.reply_text(
+        f"✅ {amount} پوینت به کاربر {uid} اضافه شد."
+    )
 
 
-async def ban(update, context):
+async def takecoins(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not owner(update.effective_user.id):
         return
 
+    if len(context.args) != 2:
+        await update.message.reply_text(
+            "/takecoins USER_ID AMOUNT"
+        )
+        return
+
     try:
-        target = int(context.args[0])
-    except (ValueError, IndexError):
+        uid, amount = map(int, context.args)
+        if amount <= 0:
+            raise ValueError()
+    except ValueError:
+        await update.message.reply_text("❌ اطلاعات نامعتبر است.")
+        return
+
+    user = get_user(uid)
+    if not user or user["coins"] < amount:
+        await update.message.reply_text("❌ کاربر پیدا نشد یا سکه کافی ندارد.")
+        return
+
+    change_coins(uid, -amount)
+    await update.message.reply_text("✅ سکه‌ها کم شدند.")
+
+
+async def ban_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not owner(update.effective_user.id):
+        return
+
+    if len(context.args) != 1:
         await update.message.reply_text("/ban USER_ID")
         return
 
-    if target == OWNER_ID:
+    try:
+        uid = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ آیدی نامعتبر است.")
         return
 
-    con = db()
-    con.execute("UPDATE users SET banned=1 WHERE uid=?", (target,))
-    con.commit()
-    con.close()
+    db = connect()
+    db.execute("UPDATE users SET banned=1 WHERE id=?", (uid,))
+    db.commit()
+    db.close()
     await update.message.reply_text("🚫 کاربر مسدود شد.")
 
 
-async def unban(update, context):
+async def unban_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not owner(update.effective_user.id):
         return
 
-    try:
-        target = int(context.args[0])
-    except (ValueError, IndexError):
+    if len(context.args) != 1:
         await update.message.reply_text("/unban USER_ID")
         return
 
-    con = db()
-    con.execute("UPDATE users SET banned=0 WHERE uid=?", (target,))
-    con.commit()
-    con.close()
-    await update.message.reply_text("✅ کاربر آزاد شد.")
-
-
-async def stats(update, context):
-    if not owner(update.effective_user.id):
-        return
-
-    con = db()
-    total = con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    coins = con.execute(
-        "SELECT COALESCE(SUM(coins),0) FROM users"
-    ).fetchone()[0]
-    con.close()
-
-    await update.message.reply_text(
-        f"📊 آمار CAT BOT\n\n"
-        f"👥 کاربران: {total}\n"
-        f"🪙 سکه‌ها: {coins:,}"
-    )
-
-
-async def broadcast(update, context):
-    if not owner(update.effective_user.id):
-        return
-
-    message = " ".join(context.args)
-    if not message:
-        await update.message.reply_text("/broadcast متن پیام")
-        return
-
-    con = db()
-    users = con.execute(
-        "SELECT uid FROM users WHERE banned=0"
-    ).fetchall()
-    con.close()
-
-    sent = 0
-    failed = 0
-
-    for row in users:
-        try:
-            await context.bot.send_message(row["uid"], message)
-            sent += 1
-        except Exception:
-            failed += 1
-
-    await update.message.reply_text(
-        f"📢 ارسال تمام شد\nموفق: {sent}\nناموفق: {failed}"
-    )
-
-
-# ==================================================
-# BANK
-# ==================================================
-
-async def deposit(update, context):
     try:
-        amount = int(context.args[0])
-    except (ValueError, IndexError):
-        await update.message.reply_text("/deposit مقدار")
+        uid = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ آیدی نامعتبر است.")
         return
 
-    if amount <= 0:
+    db = connect()
+    db.execute("UPDATE users SET banned=0 WHERE id=?", (uid,))
+    db.commit()
+    db.close()
+    await update.message.reply_text("✅ کاربر رفع مسدودی شد.")
+
+
+# ================= CALLBACKS =================
+
+async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    uid = query.from_user.id
+    register(query.from_user)
+
+    if is_banned(uid):
+        await query.edit_message_text("🚫 حساب شما مسدود شده است.")
         return
 
-    uid = update.effective_user.id
-    con = db()
-    con.execute("BEGIN IMMEDIATE")
-
-    u = con.execute(
-        "SELECT coins FROM users WHERE uid=?", (uid,)
-    ).fetchone()
-
-    if not u or u["coins"] < amount:
-        con.rollback()
-        con.close()
-        await update.message.reply_text("❌ موجودی کافی نیست.")
-        return
-
-    con.execute(
-        "UPDATE users SET coins=coins-?,bank=bank+? WHERE uid=?",
-        (amount, amount, uid)
-    )
-    con.commit()
-    con.close()
-    await update.message.reply_text(f"🏦 {amount:,} سکه واریز شد.")
-
-
-async def withdraw(update, context):
-    try:
-        amount = int(context.args[0])
-    except (ValueError, IndexError):
-        await update.message.reply_text("/withdraw مقدار")
-        return
-
-    if amount <= 0:
-        return
-
-    uid = update.effective_user.id
-    con = db()
-    con.execute("BEGIN IMMEDIATE")
-
-    u = con.execute(
-        "SELECT bank FROM users WHERE uid=?", (uid,)
-    ).fetchone()
-
-    if not u or u["bank"] < amount:
-        con.rollback()
-        con.close()
-        await update.message.reply_text("❌ موجودی بانک کافی نیست.")
-        return
-
-    con.execute(
-        "UPDATE users SET bank=bank-?,coins=coins+? WHERE uid=?",
-        (amount, amount, uid)
-    )
-    con.commit()
-    con.close()
-    await update.message.reply_text(f"💰 {amount:,} سکه برداشت شد.")
-
-
-async def transfer(update, context):
-    try:
-        target = int(context.args[0])
-        amount = int(context.args[1])
-    except (ValueError, IndexError):
-        await update.message.reply_text("/transfer USER_ID AMOUNT")
-        return
-
-    uid = update.effective_user.id
-
-    if target == uid or amount <= 0 or not get_user(target):
-        await update.message.reply_text("اطلاعات نامعتبر است.")
-        return
-
-    con = db()
-    con.execute("BEGIN IMMEDIATE")
-
-    u = con.execute(
-        "SELECT coins FROM users WHERE uid=?", (uid,)
-    ).fetchone()
-
-    if not u or u["coins"] < amount:
-        con.rollback()
-        con.close()
-        await update.message.reply_text("❌ سکه کافی نیست.")
-        return
-
-    con.execute(
-        "UPDATE users SET coins=coins-? WHERE uid=?",
-        (amount, uid)
-    )
-    con.execute(
-        "UPDATE users SET coins=coins+? WHERE uid=?",
-        (amount, target)
-    )
-
-    con.execute("""
-        INSERT INTO transactions(uid,amount,reason,created)
-        VALUES(?,?,?,?)
-    """, (uid, -amount, "transfer_out", datetime.now().isoformat()))
-
-    con.execute("""
-        INSERT INTO transactions(uid,amount,reason,created)
-        VALUES(?,?,?,?)
-    """, (target, amount, "transfer_in", datetime.now().isoformat()))
-
-    con.commit()
-    con.close()
-
-    await update.message.reply_text(
-        f"✅ {amount:,} سکه منتقل شد."
-    )
-
-
-# ==================================================
-# ECONOMY
-# ==================================================
-
-async def daily(update, context):
-    uid = update.effective_user.id
-    u = get_user(uid)
-    today = date.today().isoformat()
-
-    if u["daily"] == today:
-        await update.message.reply_text("⏳ جایزه امروز را گرفتی.")
-        return
-
-    reward = random.randint(100, 200)
-    transaction(uid, reward, "daily")
-
-    con = db()
-    con.execute(
-        "UPDATE users SET daily=? WHERE uid=?", (today, uid)
-    )
-    con.commit()
-    con.close()
-
-    add_xp(uid, 15)
-    await update.message.reply_text(f"🎁 جایزه: {reward} سکه")
-
-
-async def work(update, context):
-    uid = update.effective_user.id
-    u = get_user(uid)
-    now = int(time.time())
-
-    if now - u["work_time"] < 3600:
-        await update.message.reply_text("⏳ یک ساعت دیگر امتحان کن.")
-        return
-
-    reward = random.randint(40, 100)
-    transaction(uid, reward, "work")
-    add_xp(uid, 10)
-
-    con = db()
-    con.execute(
-        "UPDATE users SET work_time=? WHERE uid=?", (now, uid)
-    )
-    con.commit()
-    con.close()
-
-    await update.message.reply_text(f"💼 درآمدت: {reward} سکه")
-
-
-# ==================================================
-# CITY AND HOME
-# ==================================================
-
-async def city(update, context):
-    await update.message.reply_text(
-        "🌆 به CAT CITY خوش آمدی!\n\n"
-        "🏦 بانک\n🏠 خانه\n🏭 کارخانه\n"
-        "🎣 رودخانه\n🛒 بازار\n👥 محله دوستان",
-        reply_markup=menu()
-    )
-
-
-async def upgrade_home(update, context):
-    uid = update.effective_user.id
-    u = get_user(uid)
-    price = u["home_level"] * 300
-
-    if not transaction(uid, -price, "home_upgrade"):
-        await update.message.reply_text("❌ سکه کافی نداری.")
-        return
-
-    con = db()
-    con.execute(
-        "UPDATE users SET home_level=home_level+1 WHERE uid=?",
-        (uid,)
-    )
-    con.commit()
-    con.close()
-
-    await update.message.reply_text(
-        f"🏠 خانه ارتقا یافت!\nهزینه: {price} سکه"
-    )
-
-
-# ==================================================
-# FACTORY
-# ==================================================
-
-async def factory(update, context):
-    uid = update.effective_user.id
-    u = get_user(uid)
-
-    await update.message.reply_text(
-        f"🏭 کارخانه CAT\n\n"
-        f"سطح کارخانه: {u['factory_level']}\n"
-        "برای تولید از دستور زیر استفاده کن:\n"
-        "/produce"
-    )
-
-
-async def produce(update, context):
-    uid = update.effective_user.id
-    u = get_user(uid)
-
-    if not transaction(uid, -30, "factory_material"):
-        await update.message.reply_text("مواد اولیه کافی نیست.")
-        return
-
-    reward = 30 + u["factory_level"] * 25
-    transaction(uid, reward, "factory_production")
-    add_xp(uid, 15)
-
-    await update.message.reply_text(
-        f"🏭 تولید انجام شد!\n🪙 سود: {reward-30} سکه"
-    )
-
-
-async def upgrade_factory(update, context):
-    uid = update.effective_user.id
-    u = get_user(uid)
-    price = u["factory_level"] * 500
-
-    if not transaction(uid, -price, "factory_upgrade"):
-        await update.message.reply_text("سکه کافی نیست.")
-        return
-
-    con = db()
-    con.execute(
-        "UPDATE users SET factory_level=factory_level+1 WHERE uid=?",
-        (uid,)
-    )
-    con.commit()
-    con.close()
-
-    await update.message.reply_text("🏭 کارخانه ارتقا یافت!")
-
-
-# ==================================================
-# FISHING
-# ==================================================
-
-FISH = [
-    ("🐟 ماهی معمولی", 20),
-    ("🐠 ماهی رنگارنگ", 50),
-    ("🐡 ماهی کمیاب", 100),
-    ("🦈 ماهی افسانه‌ای", 250)
-]
-
-
-async def fishing(update, context):
-    uid = update.effective_user.id
-    u = get_user(uid)
-
-    if u["energy"] < 10:
-        await update.message.reply_text("⚡ انرژی کافی نداری.")
-        return
-
-    con = db()
-    con.execute(
-        "UPDATE users SET energy=energy-10 WHERE uid=?", (uid,)
-    )
-    con.commit()
-    con.close()
-
-    fish, value = random.choices(
-        FISH, weights=[60, 25, 12, 3]
-    )[0]
-
-    collection_add(uid, fish)
-    transaction(uid, value, "fishing")
-    add_xp(uid, 10)
-
-    await update.message.reply_text(
-        f"🎣 صید موفق!\n\n"
-        f"{fish}\n"
-        f"🪙 ارزش: {value} سکه"
-    )
-
-
-# ==================================================
-# MARKET
-# ==================================================
-
-SHOP = {
-    "food": ("🍗 غذا", 30),
-    "toy": ("🧶 اسباب‌بازی", 60),
-    "bed": ("🛏 تخت گربه", 150),
-    "crown": ("👑 تاج", 500)
-}
-
-
-async def market(update, context):
-    msg = "🛒 بازار CAT\n\n"
-
-    for key, (name, price) in SHOP.items():
-        msg += f"{name}: {price} سکه\n"
-
-    msg += "\nمثال:\n/buy food"
-    await update.message.reply_text(msg)
-
-
-async def buy(update, context):
-    if not context.args or context.args[0] not in SHOP:
-        await update.message.reply_text("/buy food")
-        return
-
-    key = context.args[0]
-    name, price = SHOP[key]
-    uid = update.effective_user.id
-
-    if not transaction(uid, -price, "market:" + key):
-        await update.message.reply_text("❌ سکه کافی نداری.")
-        return
-
-    item_add(uid, key, 1)
-    await update.message.reply_text(f"✅ خرید شد: {name}")
-
-
-# ==================================================
-# COLLECTION
-# ==================================================
-
-async def collection(update, context):
-    uid = update.effective_user.id
-    con = db()
-    rows = con.execute(
-        "SELECT item,quantity FROM collection WHERE uid=?",
-        (uid,)
-    ).fetchall()
-    con.close()
-
-    if not rows:
-        await update.message.reply_text("🎒 هنوز کلکسیونی نداری.")
-        return
-
-    msg = "🎒 کلکسیون شما\n\n"
-    for row in rows:
-        msg += f"{row['item']} × {row['quantity']}\n"
-
-    await update.message.reply_text(msg)
-
-
-# ==================================================
-# FRIENDS
-# ==================================================
-
-async def add_friend(update, context):
-    try:
-        target = int(context.args[0])
-    except (ValueError, IndexError):
-        await update.message.reply_text("/friend USER_ID")
-        return
-
-    uid = update.effective_user.id
-
-    if target == uid or not get_user(target):
-        await update.message.reply_text("کاربر معتبر نیست.")
-        return
-
-    con = db()
-    con.execute(
-        "INSERT OR IGNORE INTO friends(uid,friend) VALUES(?,?)",
-        (uid, target)
-    )
-    con.execute(
-        "INSERT OR IGNORE INTO friends(uid,friend) VALUES(?,?)",
-        (target, uid)
-    )
-    con.commit()
-    con.close()
-
-    await update.message.reply_text("👥 دوست اضافه شد!")
-
-
-async def friends(update, context):
-    uid = update.effective_user.id
-    con = db()
-    rows = con.execute(
-        "SELECT friend FROM friends WHERE uid=?", (uid,)
-    ).fetchall()
-    con.close()
-
-    if not rows:
-        await update.message.reply_text("هنوز دوستی نداری.")
-        return
-
-    msg = "👥 دوستان شما\n\n"
-    for row in rows:
-        msg += f"• {row['friend']}\n"
-
-    await update.message.reply_text(msg)
-
-
-# ==================================================
-# QUESTS
-# ==================================================
-
-async def missions(update, context):
-    uid = update.effective_user.id
-    today = date.today().isoformat()
-
-    con = db()
-    rows = con.execute(
-        "SELECT quest,completed FROM quests WHERE uid=? AND day=?",
-        (uid, today)
-    ).fetchall()
-    con.close()
-
-    done = {r["quest"] for r in rows if r["completed"]}
-
-    tasks = [
-        ("daily", "🎁 جایزه روزانه"),
-        ("fish", "🎣 ماهیگیری"),
-        ("work", "💼 کار کردن")
-    ]
-
-    msg = "📋 مأموریت‌های روزانه\n\n"
-
-    for key, title in tasks:
-        status = "✅" if key in done else "⬜"
-        msg += f"{status} {title}\n"
-
-    msg += "\nپاداش هر مأموریت: ۲۰ سکه و ۱۰ XP"
-    await update.message.reply_text(msg)
-
-
-# ==================================================
-# PREMIUM
-# ==================================================
-
-async def vip(update, context):
-    uid = update.effective_user.id
-    u = get_user(uid)
-
-    if u["vip"]:
-        await update.message.reply_text("💎 VIP شما فعال است.")
-        return
-
-    await update.message.reply_text(
-        "💎 CAT VIP\n\n"
-        "مزایای VIP:\n"
-        "⭐ نشان ویژه\n"
-        "🎁 پاداش بیشتر در آینده\n"
-        "👑 ظاهر اختصاصی\n\n"
-        "فعال‌سازی آزمایشی با دستور مالک انجام می‌شود."
-    )
-
-
-async def setvip(update, context):
-    if not owner(update.effective_user.id):
-        return
-
-    try:
-        target = int(context.args[0])
-    except (ValueError, IndexError):
-        await update.message.reply_text("/setvip USER_ID")
-        return
-
-    con = db()
-    con.execute("UPDATE users SET vip=1 WHERE uid=?", (target,))
-    con.commit()
-    con.close()
-
-    await update.message.reply_text("💎 VIP فعال شد.")
-
-
-# ==================================================
-# TOP
-# ==================================================
-
-async def top(update, context):
-    con = db()
-    rows = con.execute("""
-        SELECT name,level,coins
-        FROM users WHERE banned=0
-        ORDER BY level DESC,coins DESC LIMIT 10
-    """).fetchall()
-    con.close()
-
-    msg = "🏆 برترین بازیکنان CAT\n\n"
-
-    for i, row in enumerate(rows, 1):
-        msg += (
-            f"{i}. {row['name']} "
-            f"| سطح {row['level']} "
-            f"| 🪙 {row['coins']:,}\n"
+    data = query.data
+    user = get_user(uid)
+
+    if data == "home":
+        await query.edit_message_text(
+            "😻 به منوی اصلی CAT BOT خوش اومدی!",
+            reply_markup=main_keyboard()
         )
 
-    await update.message.reply_text(msg)
+    elif data == "profile":
+        await query.edit_message_text(
+            f"👤 پروفایل\n\n"
+            f"🐱 {user['name']}\n"
+            f"🪙 سکه: {user['coins']}\n"
+            f"⭐ پوینت: {user['points']}\n"
+            f"🏅 سطح: {user['level']}",
+            reply_markup=back_keyboard()
+        )
 
+    elif data == "wallet":
+        await query.edit_message_text(
+            f"💰 کیف پول\n\n"
+            f"🪙 سکه: {user['coins']}\n"
+            f"⭐ پوینت: {user['points']}",
+            reply_markup=back_keyboard()
+        )
 
-# ==================================================
-# CALLBACKS
-# ==================================================
+    elif data == "shop" or data == "gifts":
+        text = "🎁 فروشگاه گیفت‌ها\n\n"
+        for key, gift in GIFTS.items():
+            text += (
+                f"{gift['name']}\n"
+                f"💰 {gift['price']} سکه | "
+                f"⭐ {gift['points']} پوینت برای گیرنده\n"
+                f"دستور: /cat @username {key}\n\n"
+            )
+        await query.edit_message_text(
+            text, reply_markup=back_keyboard()
+        )
 
-async def callback(update, context):
-    q = update.callback_query
-    await q.answer()
+    elif data == "top":
+        db = connect()
+        users = db.execute("""
+            SELECT name, points FROM users
+            ORDER BY points DESC LIMIT 10
+        """).fetchall()
+        db.close()
 
-    uid = q.from_user.id
-    register(q.from_user)
+        text = "🏆 رتبه‌بندی CAT\n\n"
+        for i, u in enumerate(users, 1):
+            text += f"{i}. {u['name']} — ⭐ {u['points']}\n"
 
-    if not active(uid):
-        await q.edit_message_text("⛔ دسترسی محدود است.")
-        return
+        await query.edit_message_text(
+            text, reply_markup=back_keyboard()
+        )
 
-    data = q.data
+    elif data == "mycat":
+        await query.edit_message_text(
+            "🐱 گربه شخصی تو!\n\n"
+            "گربه‌ات با جمع‌کردن پوینت و دریافت گیفت معروف‌تر می‌شه.\n"
+            "⭐ پوینت فعلی: " + str(user["points"]),
+            reply_markup=back_keyboard()
+        )
 
-    actions = {
-        "menu": ("🏠 منوی اصلی", menu()),
-        "city": ("🌆 CAT CITY\n\nبه شهر مجازی خوش آمدی!", menu()),
-        "cat": ("🐱 گربه شما\n\nبرای تغییر نام: /rename اسم", back()),
-        "profile": ("👤 برای پروفایل از /profile استفاده کن.", back()),
-        "wallet": ("👛 کیف پول\n/balance", back()),
-        "bank": ("🏦 بانک\n/deposit مقدار\n/withdraw مقدار", back()),
-        "home": ("🏠 خانه\n/upgradehome", back()),
-        "factory": ("🏭 کارخانه\n/produce\n/upgradefactory", back()),
-        "fish": ("🎣 برای ماهیگیری /fish را بزن.", back()),
-        "market": ("🛒 بازار\n/buy food", back()),
-        "collection": ("🎒 کلکسیون\n/collection", back()),
-        "friends": ("👥 دوستان\n/friend USER_ID\n/friends", back()),
-        "quests": ("📋 مأموریت‌ها\n/missions", back()),
-        "vip": ("💎 امکانات VIP\n/vip", back()),
-        "top": ("🏆 رتبه‌بندی\n/top", back()),
-        "game": ("🎮 بازی\n/play", back())
-    }
+    elif data == "daily":
+        today = date.today().isoformat()
+        if user["daily"] == today:
+            msg = "⏳ جایزه امروزت رو گرفتی!"
+        else:
+            change_coins(uid, 100)
+            db = connect()
+            db.execute(
+                "UPDATE users SET daily=? WHERE id=?",
+                (today, uid)
+            )
+            db.commit()
+            db.close()
+            msg = "🎉 +100 سکه دریافت کردی!"
 
-    if data in actions:
-        msg, keyboard = actions[data]
-        await q.edit_message_text(msg, reply_markup=keyboard)
+        await query.edit_message_text(
+            msg, reply_markup=back_keyboard()
+        )
 
+    elif data == "help":
+        await query.edit_message_text(
+            "📜 راهنمای CAT BOT\n\n"
+            "/start - منوی اصلی\n"
+            "/cat @username cat - ارسال کت\n"
+            "/shop - فروشگاه\n"
+            "/wallet - کیف پول\n"
+            "/profile - پروفایل\n"
+            "/top - رتبه‌بندی\n"
+            "/history - تاریخچه گیفت‌ها\n"
+            "/daily - جایزه روزانه",
+            reply_markup=back_keyboard()
+        )
 
-# ==================================================
-# BASIC COMMANDS
-# ==================================================
+    elif data == "admin":
+        if not owner(uid):
+            await query.edit_message_text(
+                "⛔ این بخش مخصوص مالک بات است."
+            )
+            return
 
-async def balance(update, context):
-    u = get_user(update.effective_user.id)
-    if u:
-        await update.message.reply_text(
-            f"👛 کیف پول\n🪙 {u['coins']:,}\n🏦 بانک: {u['bank']:,}"
+        await query.edit_message_text(
+            "👑 پنل مدیریت\n\n"
+            "/admin\n"
+            "/givecoins USER_ID AMOUNT\n"
+            "/givepoints USER_ID AMOUNT\n"
+            "/takecoins USER_ID AMOUNT\n"
+            "/ban USER_ID\n"
+            "/unban USER_ID",
+            reply_markup=back_keyboard()
         )
 
 
-async def play(update, context):
-    uid = update.effective_user.id
-    number = random.randint(1, 3)
-    context.user_data["number"] = number
-
-    await update.message.reply_text(
-        "🎮 حدس عدد را شروع کن:",
-        reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton(str(i), callback_data=f"number_{i}")
-            for i in range(1, 4)
-        ]])
-    )
-
-
-async def game_callback(update, context):
-    q = update.callback_query
-    await q.answer()
-
-    if not q.data.startswith("number_"):
-        return
-
-    answer = context.user_data.pop("number", None)
-    if answer is None:
-        await q.edit_message_text("بازی تمام شده؛ دوباره /play را بزن.")
-        return
-
-    guess = int(q.data.split("_")[1])
-
-    if guess == answer:
-        transaction(q.from_user.id, 50, "game_win")
-        add_xp(q.from_user.id, 20)
-        msg = "🎉 برنده شدی! ۵۰ سکه گرفتی."
-    else:
-        msg = f"جواب {answer} بود. دوباره تلاش کن!"
-
-    await q.edit_message_text(msg)
-
-
-# ==================================================
-# ERROR HANDLER
-# ==================================================
-
-async def error_handler(update, context):
-    log.error("Bot error: %s", context.error)
-
-
-# ==================================================
-# MAIN
-# ==================================================
+# ================= MAIN =================
 
 def main():
     if not TOKEN:
         raise RuntimeError("BOT_TOKEN تنظیم نشده است.")
 
-    if OWNER_ID <= 0:
+    if OWNER_ID == 0:
         raise RuntimeError("OWNER_ID تنظیم نشده است.")
 
     init_db()
 
     app = Application.builder().token(TOKEN).build()
 
-    commands = {
-        "start": start,
-        "menu": menu_command,
-        "profile": profile,
-        "rename": rename,
-        "admin": admin,
-        "mycoins": mycoins,
-        "give": give,
-        "take": take,
-        "ban": ban,
-        "unban": unban,
-        "stats": stats,
-        "broadcast": broadcast,
-        "deposit": deposit,
-        "withdraw": withdraw,
-        "transfer": transfer,
-        "daily": daily,
-        "work": work,
-        "upgradehome": upgrade_home,
-        "factory": factory,
-        "produce": produce,
-        "upgradefactory": upgrade_factory,
-        "fish": fishing,
-        "market": market,
-        "buy": buy,
-        "collection": collection,
-        "friend": add_friend,
-        "friends": friends,
-        "missions": missions,
-        "vip": vip,
-        "setvip": setvip,
-        "top": top,
-        "balance": balance,
-        "play": play
-    }
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("profile", profile))
+    app.add_handler(CommandHandler("wallet", wallet))
+    app.add_handler(CommandHandler("shop", shop))
+    app.add_handler(CommandHandler("cat", send_cat))
+    app.add_handler(CommandHandler("daily", daily))
+    app.add_handler(CommandHandler("top", top))
+    app.add_handler(CommandHandler("history", history))
 
-    for name, handler in commands.items():
-        app.add_handler(CommandHandler(name, handler))
+    app.add_handler(CommandHandler("admin", admin))
+    app.add_handler(CommandHandler("givecoins", givecoins))
+    app.add_handler(CommandHandler("givepoints", givepoints))
+    app.add_handler(CommandHandler("takecoins", takecoins))
+    app.add_handler(CommandHandler("ban", ban_user))
+    app.add_handler(CommandHandler("unban", unban_user))
 
-    app.add_handler(CallbackQueryHandler(game_callback, pattern=r"^number_"))
-    app.add_handler(CallbackQueryHandler(callback))
+    app.add_handler(CallbackQueryHandler(buttons))
 
-    app.add_error_handler(error_handler)
-
-    print("CAT WORLD STARTED!")
+    print("CAT BOT is running...")
     app.run_polling()
 
 
