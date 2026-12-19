@@ -1,85 +1,115 @@
-import os, re, time, random, sqlite3, logging, secrets
-from collections import defaultdict, deque
+
+import os
+import re
+import time
+import random
+import sqlite3
+import logging
+import secrets
 from datetime import datetime, timezone
-from types import SimpleNamespace
+from collections import defaultdict, deque
 from urllib.parse import urlparse
 
 from telegram import (
-    Update, InlineKeyboardButton, InlineKeyboardMarkup,
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     ChatPermissions
 )
 from telegram.constants import ChatType
 from telegram.ext import (
-    Application, CommandHandler, CallbackQueryHandler,
-    MessageHandler, ContextTypes, filters
+    Application,
+    CommandHandler,
+    CallbackQueryHandler,
+    MessageHandler,
+    ContextTypes,
+    filters
 )
 
-TOKEN = os.getenv('BOT_TOKEN')
-OWNER_ID = int(os.getenv('OWNER_ID', '0') or 0)
-DATA_DIR = os.getenv('DATA_DIR', '.')
+try:
+    from openai import AsyncOpenAI
+except ImportError:
+    AsyncOpenAI = None
+
+
+# ==========================================
+# CONFIG
+# ==========================================
+
+TOKEN = os.getenv("BOT_TOKEN", "")
+OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+AI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+
+DATA_DIR = os.getenv("DATA_DIR", ".")
 os.makedirs(DATA_DIR, exist_ok=True)
-DB_PATH = os.path.join(DATA_DIR, 'cat_point.db')
+
+DB_PATH = os.path.join(DATA_DIR, "cat_point.db")
 
 MAX_POINTS = 1_000_000_000
 
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s | %(levelname)s | %(message)s'
+    format="%(asctime)s | %(levelname)s | %(message)s"
 )
-log = logging.getLogger('CAT-GUARD')
+
+log = logging.getLogger("CAT-GUARD")
+
+ai_client = (
+    AsyncOpenAI(api_key=OPENAI_API_KEY)
+    if OPENAI_API_KEY and AsyncOpenAI
+    else None
+)
 
 RECENT_MESSAGES = defaultdict(lambda: deque(maxlen=500))
 MESSAGE_TIMES = defaultdict(deque)
-
-XP_COOLDOWN = {}
+USER_AI_TIMES = {}
 CAPTCHA_PENDING = {}
 RAID_MODE = set()
-SLOWMODE_CACHE = {}
-SLOWMODE_TIMES = {}
-
 GAMES = {}
-CHALLENGES = {}
 
 SETTINGS = {
-    'antispam': 'ضداسپم',
-    'antilink': 'ضدلینک',
-    'badwords': 'فیلتر کلمات نامناسب',
-    'antiad': 'ضدتبلیغات',
-    'welcome': 'خوش‌آمدگویی',
-    'antiforward': 'ضدفوروارد',
-    'antibot': 'ضدربات',
-    'captcha': 'تأیید ورود',
-    'raid': 'ضدرید'
+    "antispam": "ضداسپم",
+    "antilink": "ضدلینک",
+    "badwords": "فیلتر کلمات",
+    "antiad": "ضدتبلیغات",
+    "welcome": "خوش‌آمدگویی",
+    "antiforward": "ضدفوروارد",
+    "antibot": "ضدربات",
+    "captcha": "تأیید ورود",
+    "raid": "ضدرید"
 }
 
 SHOP = {
-    'badge': ('🏷 نشان ویژه', 200, 'نشان کلکسیونی'),
-    'vip': ('💎 عضویت VIP', 500, 'عنوان کلکسیونی'),
-    'legend': ('👑 نشان لجند', 1000, 'نشان افسانه‌ای'),
-    'cat': ('🐱 گربه طلایی', 1500, 'آیتم کلکسیونی'),
-    'diamond': ('💠 الماس آبی', 2500, 'آیتم کمیاب'),
-    'crown': ('👑 تاج پادشاهی', 5000, 'آیتم فوق‌العاده کمیاب'),
-    'gamer': ('🎮 گیمر حرفه‌ای', 750, 'نشان گیمرها'),
-    'shield': ('🛡 سپر طلایی', 1200, 'نشان نگهبان'),
-    'fire': ('🔥 شعله افسانه‌ای', 1800, 'نشان آتشین'),
-    'star': ('🌟 ستاره درخشان', 3000, 'نشان خاص'),
-    'robot': ('🤖 ربات طلایی', 4000, 'آیتم ویژه'),
-    'king': ('🏆 پادشاه CAT', 8000, 'بالاترین نشان'),
-    'dragon': ('🐉 اژدهای افسانه‌ای', 12000, 'کلکسیون فوق کمیاب'),
-    'moon': ('🌙 ماه نقره‌ای', 2200, 'نشان شبانه'),
-    'phoenix': ('🔥 ققنوس طلایی', 15000, 'آیتم اسطوره‌ای'),
-    'ghost': ('👻 روح مرموز', 3500, 'آیتم خاص'),
-    'unicorn': ('🦄 تک‌شاخ جادویی', 6500, 'حیوان کلکسیونی'),
-    'tiger': ('🐯 ببر سلطنتی', 9000, 'حیوان کلکسیونی'),
-    'galaxy': ('🌌 کهکشان', 20000, 'آیتم بسیار کمیاب'),
-    'hacker': ('💻 هکر افسانه‌ای', 5500, 'عنوان کلکسیونی'),
-    'boss': ('⚡ رئیس نهایی', 25000, 'عنوان ویژه')
+    "badge": ("🏷 نشان ویژه", 200),
+    "vip": ("💎 عضویت VIP", 500),
+    "legend": ("👑 نشان لجند", 1000),
+    "cat": ("🐱 گربه طلایی", 1500),
+    "diamond": ("💠 الماس آبی", 2500),
+    "crown": ("👑 تاج پادشاهی", 5000),
+    "gamer": ("🎮 گیمر حرفه‌ای", 750),
+    "shield": ("🛡 سپر طلایی", 1200),
+    "fire": ("🔥 شعله افسانه‌ای", 1800),
+    "star": ("🌟 ستاره درخشان", 3000),
+    "robot": ("🤖 ربات طلایی", 4000),
+    "king": ("🏆 پادشاه CAT", 8000),
+    "dragon": ("🐉 اژدهای افسانه‌ای", 12000),
+    "moon": ("🌙 ماه نقره‌ای", 2200),
+    "phoenix": ("🔥 ققنوس طلایی", 15000),
+    "ghost": ("👻 روح مرموز", 3500),
+    "unicorn": ("🦄 تک‌شاخ جادویی", 6500),
+    "tiger": ("🐯 ببر سلطنتی", 9000),
+    "galaxy": ("🌌 کهکشان", 20000),
+    "hacker": ("💻 هکر افسانه‌ای", 5500),
+    "boss": ("⚡ رئیس نهایی", 25000)
 }
 
-BAD_WORDS = []
+BAD_WORDS = [
+    "spamword_example"
+]
 
 URL_PATTERN = re.compile(
-    r'(?:https?://|www\.)[^\s]+|(?:t\.me/)[^\s]+',
+    r"(?:https?://|www\.)[^\s]+|(?:t\.me/)[^\s]+",
     re.I
 )
 
@@ -99,7 +129,7 @@ def is_owner(uid):
 def init_db():
     con = db()
 
-    con.executescript('''
+    con.executescript("""
     CREATE TABLE IF NOT EXISTS players(
         user_id INTEGER PRIMARY KEY,
         username TEXT DEFAULT '',
@@ -162,21 +192,6 @@ def init_db():
         welcome_text TEXT DEFAULT ''
     );
 
-    CREATE TABLE IF NOT EXISTS purchase_history(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER,
-        item TEXT,
-        price INTEGER,
-        created_at TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS consumables(
-        user_id INTEGER,
-        item TEXT,
-        quantity INTEGER DEFAULT 0,
-        PRIMARY KEY(user_id,item)
-    );
-
     CREATE TABLE IF NOT EXISTS pets(
         user_id INTEGER PRIMARY KEY,
         name TEXT DEFAULT 'گربه',
@@ -185,29 +200,7 @@ def init_db():
         hunger INTEGER DEFAULT 80,
         happiness INTEGER DEFAULT 70
     );
-
-    CREATE TABLE IF NOT EXISTS cat_reward_cooldown(
-        user_id INTEGER PRIMARY KEY,
-        last_reward REAL DEFAULT 0
-    );
-    ''')
-
-    con.commit()
-    con.close()
-
-
-def ensure_player(user):
-    con = db()
-
-    con.execute(
-        'INSERT OR IGNORE INTO players(user_id,username,first_name) VALUES(?,?,?)',
-        (user.id, user.username or '', user.first_name or '')
-    )
-
-    con.execute(
-        'UPDATE players SET username=?,first_name=? WHERE user_id=?',
-        (user.username or '', user.first_name or '', user.id)
-    )
+    """)
 
     con.commit()
     con.close()
@@ -216,22 +209,40 @@ def ensure_player(user):
 def ensure_uid(uid):
     con = db()
     con.execute(
-        "INSERT OR IGNORE INTO players(user_id,first_name) VALUES(?,'کاربر')",
+        "INSERT OR IGNORE INTO players(user_id) VALUES(?)",
         (uid,)
     )
     con.commit()
     con.close()
 
 
-def get_player(uid):
+def ensure_player(user):
+    ensure_uid(user.id)
+
     con = db()
-    r = con.execute(
-        'SELECT points,xp,level FROM players WHERE user_id=?',
+    con.execute(
+        """
+        UPDATE players
+        SET username=?,first_name=?
+        WHERE user_id=?
+        """,
+        (user.username or "", user.first_name or "", user.id)
+    )
+    con.commit()
+    con.close()
+
+
+def get_player(uid):
+    ensure_uid(uid)
+
+    con = db()
+    row = con.execute(
+        "SELECT points,xp,level FROM players WHERE user_id=?",
         (uid,)
     ).fetchone()
     con.close()
 
-    return r or (0, 0, 1)
+    return row or (0, 0, 1)
 
 
 def add_points(uid, amount):
@@ -239,7 +250,11 @@ def add_points(uid, amount):
 
     con = db()
     con.execute(
-        'UPDATE players SET points=MIN(?,MAX(0,points+?)) WHERE user_id=?',
+        """
+        UPDATE players
+        SET points=MIN(?,MAX(0,points+?))
+        WHERE user_id=?
+        """,
         (MAX_POINTS, amount, uid)
     )
     con.commit()
@@ -251,61 +266,375 @@ def add_xp(uid, amount):
 
     con = db()
     con.execute(
-        'UPDATE players SET xp=xp+? WHERE user_id=?',
+        "UPDATE players SET xp=xp+? WHERE user_id=?",
         (amount, uid)
     )
 
-    xp, old = con.execute(
-        'SELECT xp,level FROM players WHERE user_id=?',
+    xp, old_level = con.execute(
+        "SELECT xp,level FROM players WHERE user_id=?",
         (uid,)
     ).fetchone()
 
-    new = xp // 100 + 1
+    new_level = xp // 100 + 1
+    bonus = max(0, new_level - old_level) * 25
 
     con.execute(
-        'UPDATE players SET level=?,points=MIN(?,points+?) WHERE user_id=?',
-        (new, MAX_POINTS, max(0, new-old)*25, uid)
+        """
+        UPDATE players
+        SET level=?,points=MIN(?,points+?)
+        WHERE user_id=?
+        """,
+        (new_level, MAX_POINTS, bonus, uid)
     )
 
     con.commit()
     con.close()
 
-    return new > old
+    return new_level > old_level
 
 
 def setting(cid, key):
     con = db()
-    r = con.execute(
-        'SELECT value FROM guard_settings WHERE chat_id=? AND setting=?',
+    row = con.execute(
+        """
+        SELECT value FROM guard_settings
+        WHERE chat_id=? AND setting=?
+        """,
         (cid, key)
     ).fetchone()
     con.close()
 
-    return r[0] if r else 1
+    return row[0] if row else 1
 
 
-def set_setting(cid, key, val):
+def set_setting(cid, key, value):
     con = db()
     con.execute(
-        'INSERT OR REPLACE INTO guard_settings VALUES(?,?,?)',
-        (cid, key, val)
+        """
+        INSERT OR REPLACE INTO guard_settings
+        VALUES(?,?,?)
+        """,
+        (cid, key, value)
     )
     con.commit()
     con.close()
 
 
-def log_event(cid, msg):
+def log_event(cid, message):
     con = db()
     con.execute(
-        'INSERT INTO guard_logs(chat_id,text,created_at) VALUES(?,?,?)',
-        (cid, msg, datetime.now(timezone.utc).isoformat())
+        """
+        INSERT INTO guard_logs(chat_id,text,created_at)
+        VALUES(?,?,?)
+        """,
+        (
+            cid,
+            message[:1000],
+            datetime.now(timezone.utc).isoformat()
+        )
     )
     con.commit()
     con.close()
+
+
+def trusted(cid, uid):
+    con = db()
+    row = con.execute(
+        """
+        SELECT 1 FROM guard_trusted
+        WHERE chat_id=? AND user_id=?
+        """,
+        (cid, uid)
+    ).fetchone()
+    con.close()
+
+    return bool(row)
 
 
 # ==========================================
-# PET SYSTEM
+# PERMISSIONS
+# ==========================================
+
+async def is_admin(update, uid=None):
+    try:
+        member = await update.get_bot().get_chat_member(
+            update.effective_chat.id,
+            uid or update.effective_user.id
+        )
+
+        return member.status in ("administrator", "creator")
+
+    except Exception:
+        return False
+
+
+async def admin_required(update):
+    if update.effective_chat.type == ChatType.PRIVATE:
+        await update.effective_message.reply_text(
+            "این دستور مخصوص گروه است."
+        )
+        return False
+
+    if not await is_admin(update):
+        await update.effective_message.reply_text(
+            "⛔ فقط مدیران اجازه استفاده دارند."
+        )
+        return False
+
+    return True
+
+
+async def bot_can(update, permission):
+    try:
+        member = await update.get_bot().get_chat_member(
+            update.effective_chat.id,
+            update.get_bot().id
+        )
+
+        return (
+            member.status == "creator"
+            or (
+                member.status == "administrator"
+                and bool(getattr(member, permission, False))
+            )
+        )
+    except Exception:
+        return False
+
+
+async def get_target(update):
+    msg = update.effective_message
+
+    if msg.reply_to_message:
+        return msg.reply_to_message.from_user
+
+    parts = (msg.text or "").split()
+
+    if len(parts) > 1 and parts[1].isdigit():
+        try:
+            member = await update.get_bot().get_chat_member(
+                update.effective_chat.id,
+                int(parts[1])
+            )
+            return member.user
+        except Exception:
+            return None
+
+    return None
+
+
+# ==========================================
+# KEYBOARDS
+# ==========================================
+
+def home_keyboard():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("👤 پروفایل", callback_data="profile"),
+            InlineKeyboardButton("🎁 روزانه", callback_data="daily")
+        ],
+        [
+            InlineKeyboardButton("🏆 برترین‌ها", callback_data="top"),
+            InlineKeyboardButton("🛒 فروشگاه", callback_data="shop")
+        ],
+        [
+            InlineKeyboardButton("🎯 مأموریت", callback_data="mission"),
+            InlineKeyboardButton("🎮 بازی", callback_data="games")
+        ],
+        [
+            InlineKeyboardButton("🎒 کلکسیون", callback_data="inventory"),
+            InlineKeyboardButton("🐾 پت من", callback_data="pet")
+        ],
+        [
+            InlineKeyboardButton("🧠 CAT AI", callback_data="aihelp")
+        ],
+        [
+            InlineKeyboardButton("🛡 پنل نگهبان", callback_data="panel")
+        ]
+    ])
+
+
+def back_keyboard():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "🏠 منوی اصلی",
+                callback_data="home"
+            )
+        ]
+    ])
+
+
+def panel_keyboard(cid):
+    rows = []
+
+    for key, name in SETTINGS.items():
+        status = "🟢 روشن" if setting(cid, key) else "🔴 خاموش"
+
+        rows.append([
+            InlineKeyboardButton(
+                f"{name} | {status}",
+                callback_data=f"toggle:{key}"
+            )
+        ])
+
+    rows.append([
+        InlineKeyboardButton(
+            "🏠 منوی اصلی",
+            callback_data="home"
+        )
+    ])
+
+    return InlineKeyboardMarkup(rows)
+
+
+def shop_keyboard():
+    rows = []
+
+    for key, (name, price) in SHOP.items():
+        rows.append([
+            InlineKeyboardButton(
+                f"{name} | {price:,} سکه",
+                callback_data=f"buy:{key}"
+            )
+        ])
+
+    rows.append([
+        InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")
+    ])
+
+    return InlineKeyboardMarkup(rows)
+
+
+def pet_keyboard():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "🍗 غذا دادن | ۳۰ سکه",
+                callback_data="petfeed"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "🎾 بازی با پت",
+                callback_data="petplay"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "🏠 منوی اصلی",
+                callback_data="home"
+            )
+        ]
+    ])
+
+
+# ==========================================
+# ECONOMY
+# ==========================================
+
+def claim_daily(uid):
+    today = datetime.now(timezone.utc).date().isoformat()
+
+    con = db()
+    con.execute("BEGIN IMMEDIATE")
+
+    row = con.execute(
+        "SELECT last_daily FROM players WHERE user_id=?",
+        (uid,)
+    ).fetchone()
+
+    if row and row[0] == today:
+        con.rollback()
+        con.close()
+        return None
+
+    prize = random.randint(50, 200)
+
+    con.execute(
+        """
+        UPDATE players
+        SET points=MIN(?,points+?),last_daily=?
+        WHERE user_id=?
+        """,
+        (MAX_POINTS, prize, today, uid)
+    )
+
+    con.commit()
+    con.close()
+
+    return prize
+
+
+def purchase(uid, item):
+    if item not in SHOP:
+        return "missing", 0
+
+    price = SHOP[item][1]
+
+    con = db()
+    con.execute("BEGIN IMMEDIATE")
+
+    row = con.execute(
+        "SELECT points FROM players WHERE user_id=?",
+        (uid,)
+    ).fetchone()
+
+    points = row[0] if row else 0
+
+    exists = con.execute(
+        "SELECT 1 FROM inventory WHERE user_id=? AND item=?",
+        (uid, item)
+    ).fetchone()
+
+    if exists:
+        con.rollback()
+        con.close()
+        return "owned", points
+
+    if points < price:
+        con.rollback()
+        con.close()
+        return "poor", points
+
+    con.execute(
+        "UPDATE players SET points=points-? WHERE user_id=?",
+        (price, uid)
+    )
+
+    con.execute(
+        "INSERT INTO inventory VALUES(?,?)",
+        (uid, item)
+    )
+
+    con.commit()
+    con.close()
+
+    return "success", points - price
+
+
+def inventory_text(uid):
+    con = db()
+    rows = con.execute(
+        "SELECT item FROM inventory WHERE user_id=?",
+        (uid,)
+    ).fetchall()
+    con.close()
+
+    if not rows:
+        return "🎒 کلکسیون خالی است."
+
+    return (
+        "🎒 کلکسیون CAT POINT\n\n"
+        + "\n".join(
+            SHOP.get(item[0], (item[0], 0))[0]
+            for item in rows
+        )
+    )
+
+
+# ==========================================
+# PET
 # ==========================================
 
 def ensure_pet(uid):
@@ -318,7 +647,10 @@ def ensure_pet(uid):
     )
 
     row = con.execute(
-        'SELECT name,level,xp,hunger,happiness FROM pets WHERE user_id=?',
+        """
+        SELECT name,level,xp,hunger,happiness
+        FROM pets WHERE user_id=?
+        """,
         (uid,)
     ).fetchone()
 
@@ -328,968 +660,611 @@ def ensure_pet(uid):
     return row
 
 
-def pet_keyboard():
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                '🍗 غذا دادن | ۳۰ سکه',
-                callback_data='pet:feed'
-            ),
-            InlineKeyboardButton(
-                '🎾 بازی با پت',
-                callback_data='pet:play'
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                '🏠 منوی اصلی',
-                callback_data='home'
-            )
-        ]
-    ])
-
-
 def pet_text(uid):
     name, level, xp, hunger, happiness = ensure_pet(uid)
 
-    hunger_bar = (
-        '🟩' * (hunger // 20) +
-        '⬜' * (5 - hunger // 20)
-    )
-
-    happy_bar = (
-        '🟨' * (happiness // 20) +
-        '⬜' * (5 - happiness // 20)
-    )
+    hunger_bar = "🟩" * (hunger // 20) + "⬜" * (5 - hunger // 20)
+    happy_bar = "🟨" * (happiness // 20) + "⬜" * (5 - happiness // 20)
 
     return (
-        '🐾 پت اختصاصی شما\n'
-        '━━━━━━━━━━━━━━━━━━\n'
-        f'🐱 اسم: {name}\n'
-        f'⭐ سطح: {level}\n'
-        f'✨ تجربه پت: {xp}\n\n'
-        f'🍗 گرسنگی: {hunger}/100\n'
-        f'{hunger_bar}\n\n'
-        f'💖 خوشحالی: {happiness}/100\n'
-        f'{happy_bar}\n\n'
-        'برای غذا دادن ۳۰ سکه هزینه می‌شود.'
+        "🐾 پت اختصاصی شما\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"🐱 اسم: {name}\n"
+        f"⭐ سطح: {level}\n"
+        f"✨ تجربه: {xp}\n\n"
+        f"🍗 گرسنگی: {hunger}/100\n"
+        f"{hunger_bar}\n\n"
+        f"💖 خوشحالی: {happiness}/100\n"
+        f"{happy_bar}"
     )
 
 
-async def pet_cmd(u, c):
-    await u.effective_message.reply_text(
-        pet_text(u.effective_user.id),
-        reply_markup=pet_keyboard()
-    )
-
-
-async def feed_pet(u, c):
-    uid = u.effective_user.id
+async def feed_pet(uid):
     ensure_pet(uid)
 
     con = db()
-    con.execute('BEGIN IMMEDIATE')
+    con.execute("BEGIN IMMEDIATE")
 
     points = con.execute(
-        'SELECT points FROM players WHERE user_id=?',
+        "SELECT points FROM players WHERE user_id=?",
         (uid,)
     ).fetchone()[0]
 
     hunger = con.execute(
-        'SELECT hunger FROM pets WHERE user_id=?',
+        "SELECT hunger FROM pets WHERE user_id=?",
         (uid,)
     ).fetchone()[0]
 
     if points < 30:
         con.rollback()
         con.close()
-        await u.effective_message.reply_text(
-            '💸 برای غذا دادن به پت، ۳۰ سکه لازم داری.'
-        )
-        return
+        return "💸 برای غذا دادن ۳۰ سکه لازم داری."
 
     if hunger >= 100:
         con.rollback()
         con.close()
-        await u.effective_message.reply_text(
-            '🐱 پتت سیرِ سیره! فعلاً غذا نمی‌خواد.'
-        )
-        return
+        return "🐱 پتت کاملاً سیر است."
 
     con.execute(
-        'UPDATE players SET points=points-30 WHERE user_id=?',
+        "UPDATE players SET points=points-30 WHERE user_id=?",
         (uid,)
     )
 
     con.execute(
-        '''
+        """
         UPDATE pets
         SET hunger=MIN(100,hunger+30),
             happiness=MIN(100,happiness+5)
         WHERE user_id=?
-        ''',
+        """,
         (uid,)
     )
 
     con.commit()
     con.close()
 
-    await u.effective_message.reply_text(
-        '🍗 نوش جان پتت! ۳۰ سکه کم شد.',
-        reply_markup=pet_keyboard()
-    )
+    return "🍗 پتت غذا خورد! ۳۰ سکه کم شد."
 
 
-async def play_pet(u, c):
-    uid = u.effective_user.id
+async def play_pet(uid):
     ensure_pet(uid)
 
     con = db()
-    con.execute('BEGIN IMMEDIATE')
+    con.execute("BEGIN IMMEDIATE")
 
     xp, happiness, hunger = con.execute(
-        'SELECT xp,happiness,hunger FROM pets WHERE user_id=?',
+        "SELECT xp,happiness,hunger FROM pets WHERE user_id=?",
         (uid,)
     ).fetchone()
 
     if hunger < 10:
         con.rollback()
         con.close()
-
-        await u.effective_message.reply_text(
-            '🍗 پتت گرسنه است؛ اول بهش غذا بده.'
-        )
-        return
+        return "🍗 پتت گرسنه است؛ اول بهش غذا بده."
 
     xp += 10
     level = xp // 100 + 1
 
     con.execute(
-        '''
+        """
         UPDATE pets
         SET xp=?,
             level=?,
             happiness=MIN(100,happiness+20),
             hunger=MAX(0,hunger-5)
         WHERE user_id=?
-        ''',
+        """,
         (xp, level, uid)
     )
 
     con.commit()
     con.close()
 
-    await u.effective_message.reply_text(
-        f'🎾 با پتت بازی کردی!\n'
-        f'✨ +۱۰ تجربه پت\n'
-        f'⭐ سطح پت: {level}',
-        reply_markup=pet_keyboard()
-    )
-
-
-async def rename_pet(u, c):
-    if not c.args:
-        await u.effective_message.reply_text(
-            'مثال: /renamepet پشمک'
-        )
-        return
-
-    name = ' '.join(c.args).strip()[:24]
-
-    if not name:
-        await u.effective_message.reply_text(
-            'اسم معتبر وارد کن.'
-        )
-        return
-
-    ensure_pet(u.effective_user.id)
-
-    con = db()
-    con.execute(
-        'UPDATE pets SET name=? WHERE user_id=?',
-        (name, u.effective_user.id)
-    )
-    con.commit()
-    con.close()
-
-    await u.effective_message.reply_text(
-        f'🐱 اسم پتت شد «{name}».'
-    )
-
-
-def reward_for_cat_word(uid):
-    now = time.time()
-
-    con = db()
-    con.execute('BEGIN IMMEDIATE')
-
-    row = con.execute(
-        'SELECT last_reward FROM cat_reward_cooldown WHERE user_id=?',
-        (uid,)
-    ).fetchone()
-
-    if row and now - row[0] < 60:
-        con.rollback()
-        con.close()
-        return False
-
-    con.execute(
-        '''
-        INSERT INTO cat_reward_cooldown(user_id,last_reward)
-        VALUES(?,?)
-        ON CONFLICT(user_id)
-        DO UPDATE SET last_reward=excluded.last_reward
-        ''',
-        (uid, now)
-    )
-
-    con.execute(
-        'UPDATE players SET points=MIN(?,points+1000) WHERE user_id=?',
-        (MAX_POINTS, uid)
-    )
-
-    con.commit()
-    con.close()
-
-    return True
-
-
-# ==========================================
-# GROUP PERMISSIONS
-# ==========================================
-
-async def is_admin(update, uid=None):
-    try:
-        m = await update.get_bot().get_chat_member(
-            update.effective_chat.id,
-            uid or update.effective_user.id
-        )
-
-        return m.status in ('administrator', 'creator')
-
-    except Exception:
-        return False
-
-
-async def admin_required(update):
-    if update.effective_chat.type == ChatType.PRIVATE:
-        await update.effective_message.reply_text(
-            'این دستور مخصوص گروه است.'
-        )
-        return False
-
-    if not await is_admin(update):
-        await update.effective_message.reply_text(
-            '⛔ فقط مدیران اجازه استفاده دارند.'
-        )
-        return False
-
-    return True
-
-
-async def get_target(update):
-    msg = update.effective_message
-
-    if msg.reply_to_message:
-        return msg.reply_to_message.from_user
-
-    a = (msg.text or '').split()
-
-    if len(a) > 1 and a[1].isdigit():
-        try:
-            return (
-                await update.get_bot().get_chat_member(
-                    update.effective_chat.id,
-                    int(a[1])
-                )
-            ).user
-        except Exception:
-            pass
-
-    return None
-
-
-async def bot_can(update, perm):
-    try:
-        m = await update.get_bot().get_chat_member(
-            update.effective_chat.id,
-            update.get_bot().id
-        )
-
-        return (
-            m.status == 'creator' or
-            (
-                m.status == 'administrator' and
-                bool(getattr(m, perm, False))
-            )
-        )
-
-    except Exception:
-        return False
-
-
-# ==========================================
-# MENUS
-# ==========================================
-
-def home_keyboard():
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton('👤 پروفایل', callback_data='profile'),
-            InlineKeyboardButton('🎁 روزانه', callback_data='daily')
-        ],
-        [
-            InlineKeyboardButton('🏆 برترین‌ها', callback_data='top'),
-            InlineKeyboardButton('🛒 فروشگاه', callback_data='shop')
-        ],
-        [
-            InlineKeyboardButton('🎯 مأموریت', callback_data='mission'),
-            InlineKeyboardButton('🎮 بازی‌ها', callback_data='games')
-        ],
-        [
-            InlineKeyboardButton('🎒 کلکسیون', callback_data='inventory'),
-            InlineKeyboardButton('🐾 پت من', callback_data='pet:open')
-        ],
-        [
-            InlineKeyboardButton('🛡 پنل نگهبان', callback_data='panel')
-        ]
-    ])
-
-
-def back_keyboard():
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                '🏠 منوی اصلی',
-                callback_data='home'
-            )
-        ]
-    ])
-
-
-def panel_keyboard(cid):
-    rows = [
-        [
-            InlineKeyboardButton(
-                f"{v} | {'🟢 روشن' if setting(cid,k) else '🔴 خاموش'}",
-                callback_data=f'toggle:{k}'
-            )
-        ]
-        for k, v in SETTINGS.items()
-    ]
-
-    rows.append([
-        InlineKeyboardButton(
-            '🏠 منوی اصلی',
-            callback_data='home'
-        )
-    ])
-
-    return InlineKeyboardMarkup(rows)
-
-
-def shop_text():
-    s = '🛒 فروشگاه CAT POINT\n━━━━━━━━━━━━━━━━━━\n'
-
-    for k, (n, p, d) in SHOP.items():
-        s += (
-            f'\n{n}\n'
-            f'💰 {p:,} سکه\n'
-            f'📝 {d}\n'
-            '──────────────'
-        )
-
-    return s
-
-
-def shop_keyboard():
-    rows = [
-        [
-            InlineKeyboardButton(
-                f'{n} | {p:,}',
-                callback_data=f'buy:{k}'
-            )
-        ]
-        for k, (n, p, d) in SHOP.items()
-    ]
-
-    rows.append([
-        InlineKeyboardButton(
-            '🏠 منوی اصلی',
-            callback_data='home'
-        )
-    ])
-
-    return InlineKeyboardMarkup(rows)
-
-
-def inventory_text(uid):
-    con = db()
-    rows = con.execute(
-        'SELECT item FROM inventory WHERE user_id=?',
-        (uid,)
-    ).fetchall()
-    con.close()
-
-    if not rows:
-        return (
-            '🎒 کلکسیون شما\n'
-            '━━━━━━━━━━━━━━━━━━\n'
-            'هنوز آیتمی نداری.'
-        )
-
-    total = sum(
-        SHOP.get(x[0], ('', 0, ''))[1]
-        for x in rows
-    )
-
-    return (
-        '🎒 کلکسیون شما\n'
-        '━━━━━━━━━━━━━━━━━━\n' +
-        '\n'.join(
-            SHOP.get(x[0], (x[0], 0, ''))[0]
-            for x in rows
-        ) +
-        f'\n\n💎 ارزش کل: {total:,} سکه'
-    )
-
-
-def purchase(uid, item):
-    if item not in SHOP:
-        return 'missing', 0
-
-    _, price, _ = SHOP[item]
-
-    con = db()
-    con.execute('BEGIN IMMEDIATE')
-
-    row = con.execute(
-        'SELECT points FROM players WHERE user_id=?',
-        (uid,)
-    ).fetchone()
-
-    points = row[0] if row else 0
-
-    exists = con.execute(
-        'SELECT 1 FROM inventory WHERE user_id=? AND item=?',
-        (uid, item)
-    ).fetchone()
-
-    if exists:
-        con.rollback()
-        con.close()
-        return 'owned', points
-
-    if points < price:
-        con.rollback()
-        con.close()
-        return 'poor', points
-
-    con.execute(
-        'UPDATE players SET points=points-? WHERE user_id=?',
-        (price, uid)
-    )
-
-    con.execute(
-        'INSERT INTO inventory VALUES(?,?)',
-        (uid, item)
-    )
-
-    con.execute(
-        '''
-        INSERT INTO purchase_history(user_id,item,price,created_at)
-        VALUES(?,?,?,?)
-        ''',
-        (
-            uid,
-            item,
-            price,
-            datetime.now(timezone.utc).isoformat()
-        )
-    )
-
-    con.commit()
-    con.close()
-
-    return 'success', points-price
+    return f"🎾 بازی انجام شد!\n✨ +۱۰ تجربه\n⭐ سطح پت: {level}"
 
 
 # ==========================================
 # USER COMMANDS
 # ==========================================
 
-async def start(u, c):
-    ensure_player(u.effective_user)
+async def start(update, context):
+    user = update.effective_user
+    ensure_player(user)
 
-    await u.effective_message.reply_text(
-        f"🐱 سلام {u.effective_user.first_name}!\n"
+    await update.effective_message.reply_text(
+        f"🐱 سلام {user.first_name}!\n"
         "به CAT POINT خوش اومدی!\n"
         "امتیاز جمع کن، بازی کن و آیتم بخر.",
         reply_markup=home_keyboard()
     )
 
 
-async def help_cmd(u, c):
-    await u.effective_message.reply_text(
-        '🐱 راهنمای CAT POINT\n'
-        '/me پروفایل | /daily جایزه | /top برترین‌ها\n'
-        '/shop فروشگاه | /buy ITEM خرید | /inventory کلکسیون\n'
-        '/pay انتقال سکه | /mission مأموریت\n'
-        '/games بازی‌ها | /challenge دعوت به بازی\n'
-        '/pet پت | /feed غذا دادن | /playpet بازی با پت\n'
-        '/renamepet تغییر اسم پت\n\n'
-        'مدیریت گروه:\n'
-        '/panel /warn /unwarn /mute /unmute /ban /unban '
-        '/kick /del /purge /pin /admins /id /report '
-        '/lock /unlock /raid /trust /untrust /allowdomain '
-        '/unallowdomain /setwelcome /backup /slowmode '
-        '/guardstatus /guardlog /stats\n\n'
-        'مالک:\n'
-        '/ownerpanel /rich /addpoints ID AMOUNT '
-        '/setpoints ID AMOUNT /removepoints ID AMOUNT '
-        '/economy /wealth /history'
+async def help_cmd(update, context):
+    await update.effective_message.reply_text(
+        "🐱 راهنمای CAT GUARD\n\n"
+        "اقتصاد:\n"
+        "/me /balance /daily /top /shop /buy /inventory /pay\n"
+        "/mission /pet /feed /playpet /renamepet\n\n"
+        "هوش مصنوعی:\n"
+        "/ai سوال شما\n\n"
+        "مدیریت گروه:\n"
+        "/panel /warn /unwarn /mute /unmute\n"
+        "/ban /unban /kick /del /purge /pin\n"
+        "/admins /id /report /lock /unlock /raid\n"
+        "/trust /untrust /allowdomain /unallowdomain\n"
+        "/setwelcome /guardstatus /guardlog /stats\n\n"
+        "مالک:\n"
+        "/ownerpanel /rich /addpoints /setpoints\n"
+        "/removepoints /economy"
     )
 
 
-async def profile(u, c):
-    ensure_player(u.effective_user)
+async def profile(update, context):
+    user = update.effective_user
+    ensure_player(user)
 
-    p, x, l = get_player(u.effective_user.id)
+    points, xp, level = get_player(user.id)
 
-    await u.effective_message.reply_text(
-        f'👤 {u.effective_user.first_name}\n'
-        f'💰 سکه: {p:,}\n'
-        f'⭐ تجربه: {x}\n'
-        f'🏅 سطح: {l}\n'
-        f'🆔 {u.effective_user.id}'
+    await update.effective_message.reply_text(
+        f"👤 {user.first_name}\n"
+        f"💰 سکه: {points:,}\n"
+        f"⭐ تجربه: {xp}\n"
+        f"🏅 سطح: {level}\n"
+        f"🆔 {user.id}"
     )
 
 
-async def balance(u, c):
-    ensure_player(u.effective_user)
+async def balance(update, context):
+    ensure_player(update.effective_user)
 
-    await u.effective_message.reply_text(
-        f'💰 موجودی: {get_player(u.effective_user.id)[0]:,} سکه'
+    points = get_player(update.effective_user.id)[0]
+
+    await update.effective_message.reply_text(
+        f"💰 موجودی: {points:,} سکه"
     )
 
 
-def claim_daily(uid):
-    today = datetime.now(timezone.utc).date().isoformat()
+async def daily(update, context):
+    ensure_player(update.effective_user)
 
+    prize = claim_daily(update.effective_user.id)
+
+    await update.effective_message.reply_text(
+        "⏳ جایزه امروز را قبلاً گرفتی."
+        if prize is None
+        else f"🎉 جایزه روزانه: +{prize} سکه"
+    )
+
+
+async def top(update, context):
     con = db()
-    con.execute('BEGIN IMMEDIATE')
-
-    r = con.execute(
-        'SELECT last_daily FROM players WHERE user_id=?',
-        (uid,)
-    ).fetchone()
-
-    if r and r[0] == today:
-        con.rollback()
-        con.close()
-        return None
-
-    prize = random.randint(50, 200)
-
-    con.execute(
-        '''
-        UPDATE players
-        SET points=MIN(?,points+?),last_daily=?
-        WHERE user_id=?
-        ''',
-        (MAX_POINTS, prize, today, uid)
-    )
-
-    con.commit()
-    con.close()
-
-    return prize
-
-
-async def daily(u, c):
-    ensure_player(u.effective_user)
-
-    r = claim_daily(u.effective_user.id)
-
-    await u.effective_message.reply_text(
-        '⏳ جایزه امروز رو قبلاً گرفتی.'
-        if r is None
-        else f'🎉 جایزه روزانه: +{r} سکه'
-    )
-
-
-async def top(u, c):
-    con = db()
-
     rows = con.execute(
-        'SELECT first_name,points,level FROM players '
-        'ORDER BY points DESC LIMIT 10'
+        """
+        SELECT first_name,points,level
+        FROM players
+        ORDER BY points DESC
+        LIMIT 10
+        """
     ).fetchall()
-
     con.close()
 
-    s = '🏆 برترین کاربران\n━━━━━━━━━━━━━━━━━━\n'
+    text = "🏆 برترین کاربران\n━━━━━━━━━━━━━━━━━━\n"
 
-    for i, (n, p, l) in enumerate(rows, 1):
-        s += f'\n{i}. {n} | 💰 {p:,} | سطح {l}'
+    for i, (name, points, level) in enumerate(rows, 1):
+        text += f"\n{i}. {name or 'کاربر'} | 💰 {points:,} | سطح {level}"
 
-    await u.effective_message.reply_text(s)
+    await update.effective_message.reply_text(text)
 
 
-async def shop(u, c):
-    await u.effective_message.reply_text(
-        shop_text(),
+async def shop(update, context):
+    text = "🛒 فروشگاه CAT POINT\n━━━━━━━━━━━━━━━━━━\n"
+
+    for name, price in SHOP.values():
+        text += f"\n{name} — {price:,} سکه"
+
+    await update.effective_message.reply_text(
+        text,
         reply_markup=shop_keyboard()
     )
 
 
-async def buy(u, c):
-    if not c.args:
-        await u.effective_message.reply_text(
-            'مثال: /buy vip'
+async def buy(update, context):
+    if not context.args:
+        await update.effective_message.reply_text(
+            "مثال: /buy vip"
         )
         return
 
-    ensure_player(u.effective_user)
+    ensure_player(update.effective_user)
 
-    item = c.args[0].lower()
-    r, p = purchase(u.effective_user.id, item)
+    item = context.args[0].lower()
+    result, points = purchase(update.effective_user.id, item)
 
-    msg = {
-        'missing': '❌ محصول وجود ندارد.',
-        'owned': 'این آیتم را قبلاً خریدی.',
-        'poor': '💸 سکه کافی نیست.'
-    }.get(
-        r,
-        f'🎉 خرید موفق: {SHOP[item][0]}\n💰 موجودی: {p:,}'
+    messages = {
+        "missing": "❌ محصول وجود ندارد.",
+        "owned": "این آیتم را قبلاً خریدی.",
+        "poor": "💸 سکه کافی نیست.",
+    }
+
+    text = messages.get(
+        result,
+        f"🎉 خرید موفق: {SHOP[item][0]}\n💰 موجودی: {points:,}"
     )
 
-    await u.effective_message.reply_text(msg)
+    await update.effective_message.reply_text(text)
 
 
-async def inventory_cmd(u, c):
-    await u.effective_message.reply_text(
-        inventory_text(u.effective_user.id)
+async def inventory_cmd(update, context):
+    await update.effective_message.reply_text(
+        inventory_text(update.effective_user.id)
     )
 
 
-async def pay(u, c):
-    target = await get_target(u)
+async def pay(update, context):
+    target = await get_target(update)
+    msg = update.effective_message
 
-    amount = (
-        c.args[0]
-        if u.effective_message.reply_to_message and c.args
-        else (c.args[1] if len(c.args) > 1 else '')
-    )
+    if msg.reply_to_message and context.args:
+        amount_text = context.args[0]
+    elif len(context.args) >= 2:
+        amount_text = context.args[1]
+    else:
+        amount_text = ""
 
-    if not target or not amount.isdigit():
-        await u.effective_message.reply_text(
-            'روی پیام کاربر ریپلای کن و /pay مقدار بزن.'
+    if not target or not amount_text.isdigit():
+        await msg.reply_text(
+            "روی پیام کاربر ریپلای کن و /pay مقدار بزن."
         )
         return
 
-    amount = int(amount)
-    sender = u.effective_user
+    amount = int(amount_text)
+    sender = update.effective_user
 
     if amount <= 0 or sender.id == target.id:
-        await u.effective_message.reply_text(
-            'مقدار یا مقصد نامعتبر است.'
-        )
+        await msg.reply_text("مقدار یا مقصد نامعتبر است.")
         return
 
     ensure_player(sender)
     ensure_player(target)
 
     con = db()
-    con.execute('BEGIN IMMEDIATE')
+    con.execute("BEGIN IMMEDIATE")
 
-    p = con.execute(
-        'SELECT points FROM players WHERE user_id=?',
+    points = con.execute(
+        "SELECT points FROM players WHERE user_id=?",
         (sender.id,)
     ).fetchone()[0]
 
-    if p < amount:
+    if points < amount:
         con.rollback()
         con.close()
-
-        await u.effective_message.reply_text(
-            'موجودی کافی نیست.'
-        )
+        await msg.reply_text("موجودی کافی نیست.")
         return
 
     con.execute(
-        'UPDATE players SET points=points-? WHERE user_id=?',
+        "UPDATE players SET points=points-? WHERE user_id=?",
         (amount, sender.id)
     )
 
     con.execute(
-        'UPDATE players SET points=MIN(?,points+?) WHERE user_id=?',
+        """
+        UPDATE players
+        SET points=MIN(?,points+?)
+        WHERE user_id=?
+        """,
         (MAX_POINTS, amount, target.id)
     )
 
     con.commit()
     con.close()
 
-    await u.effective_message.reply_text(
-        f'✅ {amount:,} سکه به {target.first_name} منتقل شد.'
+    await msg.reply_text(
+        f"✅ {amount:,} سکه به {target.first_name} منتقل شد."
     )
 
 
-async def mission(u, c):
+async def mission(update, context):
     day = datetime.now(timezone.utc).date().isoformat()
 
     con = db()
-    r = con.execute(
-        'SELECT messages,claimed FROM missions WHERE user_id=? AND day=?',
-        (u.effective_user.id, day)
+    row = con.execute(
+        """
+        SELECT messages,claimed
+        FROM missions
+        WHERE user_id=? AND day=?
+        """,
+        (update.effective_user.id, day)
     ).fetchone()
     con.close()
 
-    n, cl = r or (0, 0)
+    messages, claimed = row or (0, 0)
 
-    await u.effective_message.reply_text(
-        f'🎯 مأموریت روزانه\n'
-        f'💬 پیام‌ها: {n}/20\n'
-        f'🎁 جایزه: ۱۰۰ سکه\n' +
-        (
-            '✅ جایزه دریافت شده.'
-            if cl
-            else 'برای تکمیل در گروه فعالیت کن.'
-        )
+    await update.effective_message.reply_text(
+        f"🎯 مأموریت روزانه\n"
+        f"💬 پیام‌ها: {messages}/20\n"
+        f"🎁 جایزه: ۱۰۰ سکه\n"
+        + ("✅ جایزه دریافت شده." if claimed else "برای تکمیل در گروه فعالیت کن.")
     )
 
 
-# ==========================================
-# OWNER COMMANDS
-# ==========================================
-
-async def ownerpanel(u, c):
-    if not is_owner(u.effective_user.id):
-        await u.effective_message.reply_text(
-            '⛔ دسترسی فقط برای مالک است.'
-        )
-        return
-
-    await u.effective_message.reply_text(
-        '👑 پنل مالک CAT POINT\n'
-        '━━━━━━━━━━━━━━━━━━\n'
-        '/rich شارژ حساب مالک\n'
-        '/addpoints ID AMOUNT افزودن سکه\n'
-        '/setpoints ID AMOUNT تنظیم موجودی\n'
-        '/removepoints ID AMOUNT کسر سکه\n'
-        '/economy آمار اقتصاد\n'
-        '/wealth ثروتمندان\n'
-        '/history تاریخچه خرید\n\n'
-        'حداکثر موجودی: یک میلیارد سکه'
+async def pet_cmd(update, context):
+    await update.effective_message.reply_text(
+        pet_text(update.effective_user.id),
+        reply_markup=pet_keyboard()
     )
 
 
-async def rich(u, c):
-    if not is_owner(u.effective_user.id):
-        await u.effective_message.reply_text(
-            '⛔ دسترسی ندارید.'
+async def rename_pet(update, context):
+    if not context.args:
+        await update.effective_message.reply_text(
+            "مثال: /renamepet پشمک"
         )
         return
 
-    ensure_player(u.effective_user)
+    name = " ".join(context.args).strip()[:24]
+
+    if not name:
+        return
+
+    ensure_pet(update.effective_user.id)
 
     con = db()
     con.execute(
-        'UPDATE players SET points=? WHERE user_id=?',
-        (MAX_POINTS, u.effective_user.id)
+        "UPDATE pets SET name=? WHERE user_id=?",
+        (name, update.effective_user.id)
     )
     con.commit()
     con.close()
 
-    await u.effective_message.reply_text(
-        '👑 حساب مالک شارژ شد: 1,000,000,000 سکه'
+    await update.effective_message.reply_text(
+        f"🐱 اسم پتت شد «{name}»."
     )
 
 
-def owner_args(u, c, mode):
-    if not is_owner(u.effective_user.id):
+# ==========================================
+# CAT AI
+# ==========================================
+
+async def ai_cmd(update, context):
+    if not ai_client:
+        await update.effective_message.reply_text(
+            "🧠 CAT AI هنوز تنظیم نشده است.\n"
+            "مالک باید OPENAI_API_KEY را در محیط اجرا تنظیم کند."
+        )
+        return
+
+    if not context.args:
+        await update.effective_message.reply_text(
+            "🧠 CAT AI آماده است!\n"
+            "مثال:\n/ai سلام، خودتو معرفی کن"
+        )
+        return
+
+    uid = update.effective_user.id
+    now = time.time()
+
+    if now - USER_AI_TIMES.get(uid, 0) < 8:
+        await update.effective_message.reply_text(
+            "⏳ کمی صبر کن و دوباره امتحان کن."
+        )
+        return
+
+    USER_AI_TIMES[uid] = now
+
+    question = " ".join(context.args)[:4000]
+
+    try:
+        response = await ai_client.chat.completions.create(
+            model=AI_MODEL,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "تو CAT AI هستی؛ یک دستیار دوستانه و مفید. "
+                        "به فارسی روان پاسخ بده مگر اینکه کاربر زبان دیگری بخواهد. "
+                        "پاسخ‌ها را روشن، دقیق و متناسب با سن کاربر نگه دار. "
+                        "برای مدیریت تلگرام راهنمایی امن و قانونی بده."
+                    )
+                },
+                {
+                    "role": "user",
+                    "content": question
+                }
+            ],
+            max_tokens=900
+        )
+
+        answer = response.choices[0].message.content or "پاسخی دریافت نشد."
+
+        await update.effective_message.reply_text(
+            answer[:4000]
+        )
+
+    except Exception:
+        log.exception("AI request failed")
+
+        await update.effective_message.reply_text(
+            "⚠️ در اتصال به CAT AI مشکلی پیش آمد. دوباره امتحان کن."
+        )
+
+
+# ==========================================
+# OWNER PANEL
+# ==========================================
+
+async def ownerpanel(update, context):
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text(
+            "⛔ فقط مالک اجازه دارد."
+        )
+        return
+
+    await update.effective_message.reply_text(
+        "👑 پنل مالک CAT POINT\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "/rich شارژ حساب مالک\n"
+        "/addpoints ID AMOUNT افزودن سکه\n"
+        "/setpoints ID AMOUNT تنظیم موجودی\n"
+        "/removepoints ID AMOUNT کسر سکه\n"
+        "/economy آمار اقتصاد\n"
+        "/stats آمار ربات\n"
+        "/guardstatus وضعیت امنیت\n\n"
+        "حداکثر موجودی: یک میلیارد سکه"
+    )
+
+
+async def rich(update, context):
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("⛔ دسترسی ندارید.")
+        return
+
+    ensure_player(update.effective_user)
+
+    con = db()
+    con.execute(
+        "UPDATE players SET points=? WHERE user_id=?",
+        (MAX_POINTS, update.effective_user.id)
+    )
+    con.commit()
+    con.close()
+
+    await update.effective_message.reply_text(
+        "👑 حساب مالک شارژ شد: 1,000,000,000 سکه"
+    )
+
+
+def owner_args(update, context, mode):
+    if not is_owner(update.effective_user.id):
         return None
 
-    if len(c.args) != 2 or not all(x.isdigit() for x in c.args):
+    if len(context.args) != 2:
         return False
 
-    uid, amt = map(int, c.args)
-
-    if (
-        uid <= 0 or
-        amt < 0 or
-        amt > MAX_POINTS or
-        (mode in ('add', 'remove') and amt == 0)
-    ):
+    if not all(x.isdigit() for x in context.args):
         return False
 
-    return uid, amt
+    uid, amount = map(int, context.args)
+
+    if uid <= 0 or amount < 0 or amount > MAX_POINTS:
+        return False
+
+    if mode in ("add", "remove") and amount == 0:
+        return False
+
+    return uid, amount
 
 
-async def addpoints(u, c):
-    a = owner_args(u, c, 'add')
+async def addpoints(update, context):
+    args = owner_args(update, context, "add")
 
-    if a is None:
-        await u.effective_message.reply_text('⛔ دسترسی ندارید.')
+    if args is None:
+        await update.effective_message.reply_text("⛔ دسترسی ندارید.")
         return
 
-    if a is False:
-        await u.effective_message.reply_text(
-            'فرمت: /addpoints USER_ID AMOUNT'
+    if args is False:
+        await update.effective_message.reply_text(
+            "فرمت: /addpoints USER_ID AMOUNT"
         )
         return
 
-    uid, amt = a
-    ensure_uid(uid)
-    add_points(uid, amt)
+    uid, amount = args
+    add_points(uid, amount)
 
-    await u.effective_message.reply_text(
-        f'✅ {amt:,} سکه به {uid} اضافه شد.\n'
-        f'موجودی: {get_player(uid)[0]:,}'
+    await update.effective_message.reply_text(
+        f"✅ موجودی جدید: {get_player(uid)[0]:,}"
     )
 
 
-async def setpoints(u, c):
-    a = owner_args(u, c, 'set')
+async def setpoints(update, context):
+    args = owner_args(update, context, "set")
 
-    if a is None:
-        await u.effective_message.reply_text('⛔ دسترسی ندارید.')
+    if args is None:
+        await update.effective_message.reply_text("⛔ دسترسی ندارید.")
         return
 
-    if a is False:
-        await u.effective_message.reply_text(
-            'فرمت: /setpoints USER_ID AMOUNT'
+    if args is False:
+        await update.effective_message.reply_text(
+            "فرمت: /setpoints USER_ID AMOUNT"
         )
         return
 
-    uid, amt = a
+    uid, amount = args
     ensure_uid(uid)
 
     con = db()
     con.execute(
-        'UPDATE players SET points=? WHERE user_id=?',
-        (amt, uid)
+        "UPDATE players SET points=? WHERE user_id=?",
+        (amount, uid)
     )
     con.commit()
     con.close()
 
-    await u.effective_message.reply_text(
-        f'✅ موجودی {uid} روی {amt:,} تنظیم شد.'
+    await update.effective_message.reply_text(
+        f"✅ موجودی {uid} روی {amount:,} تنظیم شد."
     )
 
 
-async def removepoints(u, c):
-    a = owner_args(u, c, 'remove')
+async def removepoints(update, context):
+    args = owner_args(update, context, "remove")
 
-    if a is None:
-        await u.effective_message.reply_text('⛔ دسترسی ندارید.')
+    if args is None:
+        await update.effective_message.reply_text("⛔ دسترسی ندارید.")
         return
 
-    if a is False:
-        await u.effective_message.reply_text(
-            'فرمت: /removepoints USER_ID AMOUNT'
+    if args is False:
+        await update.effective_message.reply_text(
+            "فرمت: /removepoints USER_ID AMOUNT"
         )
         return
 
-    uid, amt = a
+    uid, amount = args
 
     con = db()
+    con.execute(
+        "UPDATE players SET points=MAX(0,points-?) WHERE user_id=?",
+        (amount, uid)
+    )
+    con.commit()
+
     row = con.execute(
-        'SELECT points FROM players WHERE user_id=?',
+        "SELECT points FROM players WHERE user_id=?",
         (uid,)
     ).fetchone()
 
-    if not row:
-        con.close()
-        await u.effective_message.reply_text(
-            'کاربر در دیتابیس نیست.'
-        )
-        return
-
-    con.execute(
-        'UPDATE players SET points=MAX(0,points-?) WHERE user_id=?',
-        (amt, uid)
-    )
-
-    con.commit()
-
-    p = con.execute(
-        'SELECT points FROM players WHERE user_id=?',
-        (uid,)
-    ).fetchone()[0]
-
     con.close()
 
-    await u.effective_message.reply_text(
-        f'✅ موجودی جدید: {p:,}'
+    await update.effective_message.reply_text(
+        f"✅ موجودی جدید: {row[0] if row else 0:,}"
     )
 
 
-async def economy(u, c):
-    if not is_owner(u.effective_user.id):
-        await u.effective_message.reply_text('⛔ دسترسی ندارید.')
+async def economy(update, context):
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("⛔ دسترسی ندارید.")
         return
 
     con = db()
 
-    users, total, avg = con.execute(
-        '''
-        SELECT COUNT(*),
-               COALESCE(SUM(points),0),
+    users, total, average = con.execute(
+        """
+        SELECT COUNT(*),COALESCE(SUM(points),0),
                COALESCE(AVG(points),0)
         FROM players
-        '''
+        """
     ).fetchone()
 
     items = con.execute(
-        'SELECT COUNT(*) FROM inventory'
-    ).fetchone()[0]
-
-    buys = con.execute(
-        'SELECT COUNT(*) FROM purchase_history'
+        "SELECT COUNT(*) FROM inventory"
     ).fetchone()[0]
 
     con.close()
 
-    await u.effective_message.reply_text(
-        f'📊 اقتصاد CAT POINT\n'
-        f'👥 کاربران: {users:,}\n'
-        f'💰 مجموع سکه: {total:,}\n'
-        f'📈 میانگین: {int(avg):,}\n'
-        f'🎒 آیتم‌ها: {items:,}\n'
-        f'🛍 خریدها: {buys:,}'
-    )
-
-
-async def wealth(u, c):
-    await top(u, c)
-
-
-async def history(u, c):
-    con = db()
-
-    rows = con.execute(
-        '''
-        SELECT item,price,created_at
-        FROM purchase_history
-        WHERE user_id=?
-        ORDER BY id DESC LIMIT 15
-        ''',
-        (u.effective_user.id,)
-    ).fetchall()
-
-    con.close()
-
-    s = '📜 تاریخچه خرید\n━━━━━━━━━━━━━━━━━━\n'
-
-    for item, p, d in rows:
-        s += (
-            f"\n{SHOP.get(item,(item,))[0]} — {p:,} سکه\n"
-            f"{d[:16]}\n"
-        )
-
-    await u.effective_message.reply_text(
-        s if rows else s + 'هنوز خریدی ثبت نشده.'
+    await update.effective_message.reply_text(
+        f"📊 اقتصاد CAT POINT\n"
+        f"👥 کاربران: {users:,}\n"
+        f"💰 مجموع سکه: {total:,}\n"
+        f"📈 میانگین: {int(average):,}\n"
+        f"🎒 آیتم‌ها: {items:,}"
     )
 
 
@@ -1297,630 +1272,1023 @@ async def history(u, c):
 # GROUP MODERATION
 # ==========================================
 
-async def warn(u, c):
-    if not await admin_required(u):
+async def warn(update, context):
+    if not await admin_required(update):
         return
 
-    t = await get_target(u)
+    target = await get_target(update)
 
-    if not t or await is_admin(u, t.id):
-        await u.effective_message.reply_text(
-            'کاربر معتبر نیست یا مدیر است.'
+    if not target or await is_admin(update, target.id):
+        await update.effective_message.reply_text(
+            "کاربر معتبر نیست یا مدیر است."
         )
         return
 
     con = db()
-
     con.execute(
-        '''
+        """
         INSERT INTO guard_warnings VALUES(?,?,1)
         ON CONFLICT(chat_id,user_id)
         DO UPDATE SET count=count+1
-        ''',
-        (u.effective_chat.id, t.id)
+        """,
+        (update.effective_chat.id, target.id)
     )
 
-    n = con.execute(
-        '''
+    count = con.execute(
+        """
         SELECT count FROM guard_warnings
         WHERE chat_id=? AND user_id=?
-        ''',
-        (u.effective_chat.id, t.id)
+        """,
+        (update.effective_chat.id, target.id)
     ).fetchone()[0]
 
     con.commit()
     con.close()
 
-    log_event(u.effective_chat.id, f'اخطار {t.id}: {n}')
+    log_event(update.effective_chat.id, f"اخطار {target.id}: {count}")
 
-    if n >= 3:
+    if count >= 3:
         try:
-            await u.get_bot().restrict_chat_member(
-                u.effective_chat.id,
-                t.id,
+            await update.get_bot().restrict_chat_member(
+                update.effective_chat.id,
+                target.id,
                 ChatPermissions(can_send_messages=False)
             )
-            msg = '🔇 سه اخطار؛ کاربر محدود شد.'
+            text = "🔇 سه اخطار؛ کاربر محدود شد."
         except Exception:
-            msg = 'اخطار ثبت شد؛ محدودسازی ناموفق بود.'
+            text = "اخطار ثبت شد؛ محدودسازی ناموفق بود."
     else:
-        msg = f'⚠️ اخطار {n}/3 برای {t.first_name} ثبت شد.'
+        text = f"⚠️ اخطار {count}/3 برای {target.first_name} ثبت شد."
 
-    await u.effective_message.reply_text(msg)
+    await update.effective_message.reply_text(text)
 
 
-async def unwarn(u, c):
-    if not await admin_required(u):
+async def unwarn(update, context):
+    if not await admin_required(update):
         return
 
-    t = await get_target(u)
+    target = await get_target(update)
 
-    if not t:
-        await u.effective_message.reply_text(
-            'روی پیام کاربر ریپلای کن.'
+    if not target:
+        await update.effective_message.reply_text(
+            "روی پیام کاربر ریپلای کن."
         )
         return
 
     con = db()
     con.execute(
-        'DELETE FROM guard_warnings WHERE chat_id=? AND user_id=?',
-        (u.effective_chat.id, t.id)
+        "DELETE FROM guard_warnings WHERE chat_id=? AND user_id=?",
+        (update.effective_chat.id, target.id)
     )
     con.commit()
     con.close()
 
-    await u.effective_message.reply_text(
-        '✅ اخطارها پاک شد.'
-    )
+    await update.effective_message.reply_text("✅ اخطارها پاک شد.")
 
 
-async def mute(u, c):
-    if not await admin_required(u):
+async def mute(update, context):
+    if not await admin_required(update):
         return
 
-    t = await get_target(u)
+    target = await get_target(update)
 
-    if not t or await is_admin(u, t.id):
-        await u.effective_message.reply_text(
-            'کاربر معتبر نیست یا مدیر است.'
+    if not target or await is_admin(update, target.id):
+        await update.effective_message.reply_text(
+            "کاربر معتبر نیست یا مدیر است."
         )
         return
 
-    mins = (
-        int(c.args[0])
-        if c.args and c.args[0].isdigit()
-        else 10
-    )
+    minutes = 10
 
-    mins = max(1, min(mins, 10080))
+    if context.args and context.args[0].isdigit():
+        minutes = int(context.args[0])
+
+    minutes = max(1, min(minutes, 10080))
 
     try:
-        await u.get_bot().restrict_chat_member(
-            u.effective_chat.id,
-            t.id,
+        await update.get_bot().restrict_chat_member(
+            update.effective_chat.id,
+            target.id,
             ChatPermissions(can_send_messages=False),
-            until_date=int(time.time()) + mins*60
+            until_date=int(time.time()) + minutes * 60
         )
 
-        await u.effective_message.reply_text(
-            f'🔇 کاربر {mins} دقیقه محدود شد.'
+        await update.effective_message.reply_text(
+            f"🔇 کاربر {minutes} دقیقه محدود شد."
         )
 
     except Exception:
-        await u.effective_message.reply_text(
-            'عملیات ناموفق بود.'
+        await update.effective_message.reply_text(
+            "عملیات ناموفق بود."
         )
 
 
-async def unmute(u, c):
-    if not await admin_required(u):
+async def unmute(update, context):
+    if not await admin_required(update):
         return
 
-    t = await get_target(u)
+    target = await get_target(update)
 
-    if not t:
-        await u.effective_message.reply_text(
-            'روی پیام کاربر ریپلای کن.'
+    if not target:
+        await update.effective_message.reply_text(
+            "روی پیام کاربر ریپلای کن."
         )
         return
 
     try:
-        await u.get_bot().restrict_chat_member(
-            u.effective_chat.id,
-            t.id,
+        await update.get_bot().restrict_chat_member(
+            update.effective_chat.id,
+            target.id,
             ChatPermissions.all_permissions()
         )
 
-        await u.effective_message.reply_text(
-            '🔊 محدودیت برداشته شد.'
+        await update.effective_message.reply_text(
+            "🔊 محدودیت برداشته شد."
         )
 
     except Exception:
-        await u.effective_message.reply_text(
-            'عملیات ناموفق بود.'
+        await update.effective_message.reply_text(
+            "عملیات ناموفق بود."
         )
 
 
-async def ban(u, c):
-    if not await admin_required(u):
+async def ban(update, context):
+    if not await admin_required(update):
         return
 
-    t = await get_target(u)
+    target = await get_target(update)
 
-    if not t or await is_admin(u, t.id):
-        await u.effective_message.reply_text(
-            'کاربر معتبر نیست یا مدیر است.'
+    if not target or await is_admin(update, target.id):
+        await update.effective_message.reply_text(
+            "کاربر معتبر نیست یا مدیر است."
         )
         return
 
     try:
-        await u.get_bot().ban_chat_member(
-            u.effective_chat.id,
-            t.id
+        await update.get_bot().ban_chat_member(
+            update.effective_chat.id,
+            target.id
         )
-        await u.effective_message.reply_text(
-            '🚫 کاربر مسدود شد.'
-        )
+        await update.effective_message.reply_text("🚫 کاربر مسدود شد.")
 
     except Exception:
-        await u.effective_message.reply_text(
-            'عملیات ناموفق بود.'
-        )
+        await update.effective_message.reply_text("عملیات ناموفق بود.")
 
 
-async def unban(u, c):
-    if not await admin_required(u):
+async def unban(update, context):
+    if not await admin_required(update):
         return
 
-    t = await get_target(u)
+    target = await get_target(update)
 
-    if not t:
-        await u.effective_message.reply_text(
-            'برای رفع مسدودیت، روی پیام کاربر ریپلای کن یا آیدی را وارد کن.'
+    if not target:
+        await update.effective_message.reply_text(
+            "آیدی کاربر را بعد از دستور وارد کن."
         )
         return
 
     try:
-        await u.get_bot().unban_chat_member(
-            u.effective_chat.id,
-            t.id
+        await update.get_bot().unban_chat_member(
+            update.effective_chat.id,
+            target.id
         )
-        await u.effective_message.reply_text(
-            '✅ مسدودیت برداشته شد.'
-        )
+        await update.effective_message.reply_text("✅ مسدودیت برداشته شد.")
 
     except Exception:
-        await u.effective_message.reply_text(
-            'عملیات ناموفق بود.'
-        )
+        await update.effective_message.reply_text("عملیات ناموفق بود.")
 
 
-async def kick(u, c):
-    if not await admin_required(u):
+async def kick(update, context):
+    if not await admin_required(update):
         return
 
-    t = await get_target(u)
+    target = await get_target(update)
 
-    if not t or await is_admin(u, t.id):
-        await u.effective_message.reply_text(
-            'کاربر معتبر نیست یا مدیر است.'
+    if not target or await is_admin(update, target.id):
+        await update.effective_message.reply_text(
+            "کاربر معتبر نیست یا مدیر است."
         )
         return
 
     try:
-        await u.get_bot().ban_chat_member(
-            u.effective_chat.id,
-            t.id
+        await update.get_bot().ban_chat_member(
+            update.effective_chat.id,
+            target.id
         )
-        await u.get_bot().unban_chat_member(
-            u.effective_chat.id,
-            t.id
+        await update.get_bot().unban_chat_member(
+            update.effective_chat.id,
+            target.id
         )
 
-        await u.effective_message.reply_text(
-            '👢 کاربر اخراج شد.'
-        )
+        await update.effective_message.reply_text("👢 کاربر اخراج شد.")
 
     except Exception:
-        await u.effective_message.reply_text(
-            'عملیات ناموفق بود.'
-        )
+        await update.effective_message.reply_text("عملیات ناموفق بود.")
 
 
-async def pin(u, c):
-    if not await admin_required(u):
+async def pin(update, context):
+    if not await admin_required(update):
         return
 
-    if not u.effective_message.reply_to_message:
-        await u.effective_message.reply_text(
-            'روی پیام ریپلای کن.'
+    if not update.effective_message.reply_to_message:
+        await update.effective_message.reply_text(
+            "روی پیام ریپلای کن."
         )
         return
 
     try:
-        await u.effective_message.reply_to_message.pin()
-        await u.effective_message.reply_text(
-            '📌 پیام سنجاق شد.'
-        )
-
+        await update.effective_message.reply_to_message.pin()
+        await update.effective_message.reply_text("📌 پیام سنجاق شد.")
     except Exception:
-        await u.effective_message.reply_text(
-            'نتونستم پیام رو سنجاق کنم.'
-        )
+        await update.effective_message.reply_text("نتونستم پیام رو سنجاق کنم.")
 
 
-async def admins(u, c):
-    ms = await u.get_bot().get_chat_administrators(
-        u.effective_chat.id
-    )
-
-    await u.effective_message.reply_text(
-        '👮 مدیران گروه\n' +
-        '\n'.join(
-            f'• {m.user.first_name} | {m.user.id}'
-            for m in ms
-        )
-    )
-
-
-async def id_cmd(u, c):
-    t = (
-        u.effective_message.reply_to_message.from_user
-        if u.effective_message.reply_to_message
-        else u.effective_user
-    )
-
-    await u.effective_message.reply_text(
-        f'👤 شناسه: {t.id}\n'
-        f'💬 شناسه گروه: {u.effective_chat.id}'
-    )
-
-
-async def report(u, c):
-    if not u.effective_message.reply_to_message:
-        await u.effective_message.reply_text(
-            'برای گزارش روی پیام ریپلای کن.'
-        )
+async def admins(update, context):
+    if update.effective_chat.type == ChatType.PRIVATE:
         return
 
-    t = u.effective_message.reply_to_message.from_user
+    members = await update.get_bot().get_chat_administrators(
+        update.effective_chat.id
+    )
+
+    text = "👮 مدیران گروه\n"
+
+    for member in members:
+        text += f"\n• {member.user.first_name} | {member.user.id}"
+
+    await update.effective_message.reply_text(text)
+
+
+async def id_cmd(update, context):
+    target = (
+        update.effective_message.reply_to_message.from_user
+        if update.effective_message.reply_to_message
+        else update.effective_user
+    )
+
+    await update.effective_message.reply_text(
+        f"👤 شناسه: {target.id}\n"
+        f"💬 شناسه گروه: {update.effective_chat.id}"
+    )
+
+
+async def report(update, context):
+    msg = update.effective_message
+
+    if not msg.reply_to_message:
+        await msg.reply_text("برای گزارش روی پیام ریپلای کن.")
+        return
+
+    target = msg.reply_to_message.from_user
 
     log_event(
-        u.effective_chat.id,
-        f'گزارش از {u.effective_user.id} درباره {t.id}'
+        update.effective_chat.id,
+        f"گزارش از {update.effective_user.id} درباره {target.id}"
     )
 
-    await u.effective_message.reply_text(
-        f'🚨 گزارش ثبت شد: {t.first_name} | {t.id}'
+    await msg.reply_text(
+        f"🚨 گزارش ثبت شد: {target.first_name} | {target.id}"
     )
 
 
-async def del_cmd(u, c):
-    if not await admin_required(u):
+async def del_cmd(update, context):
+    if not await admin_required(update):
         return
 
-    if not await bot_can(u, 'can_delete_messages'):
-        await u.effective_message.reply_text(
-            'ربات اجازه حذف پیام ندارد.'
+    if not await bot_can(update, "can_delete_messages"):
+        await update.effective_message.reply_text(
+            "ربات اجازه حذف پیام ندارد."
         )
         return
 
-    msg = u.effective_message
+    msg = update.effective_message
 
     if msg.reply_to_message:
         ids = [
             msg.reply_to_message.message_id,
             msg.message_id
         ]
-
-    elif c.args and c.args[0].isdigit():
-        count = max(1, min(int(c.args[0]), 100))
-        ids = (
-            list(RECENT_MESSAGES[u.effective_chat.id])[-count:] +
-            [msg.message_id]
-        )
-
+    elif context.args and context.args[0].isdigit():
+        count = max(1, min(int(context.args[0]), 100))
+        ids = list(RECENT_MESSAGES[update.effective_chat.id])[-count:]
+        ids.append(msg.message_id)
     else:
-        ids = []
-
-    if not ids:
         await msg.reply_text(
-            'مثال: /del 10 یا روی پیام ریپلای کن.'
+            "مثال: /del 10 یا روی پیام ریپلای کن."
         )
         return
 
-    for mid in reversed(list(dict.fromkeys(ids))):
+    for message_id in reversed(list(dict.fromkeys(ids))):
         try:
-            await u.get_bot().delete_message(
-                u.effective_chat.id,
-                mid
+            await update.get_bot().delete_message(
+                update.effective_chat.id,
+                message_id
             )
         except Exception:
             pass
 
 
-async def purge(u, c):
-    if not c.args or not c.args[0].isdigit():
-        await u.effective_message.reply_text(
-            'مثال: /purge 30'
-        )
+async def purge(update, context):
+    if not context.args or not context.args[0].isdigit():
+        await update.effective_message.reply_text("مثال: /purge 30")
         return
 
-    c.args = [
-        str(min(100, max(1, int(c.args[0]))))
+    context.args = [
+        str(min(100, max(1, int(context.args[0]))))
     ]
 
-    await del_cmd(u, c)
+    await del_cmd(update, context)
 
 
-async def lock(u, c):
-    if await admin_required(u):
-        try:
-            await u.get_bot().set_chat_permissions(
-                u.effective_chat.id,
-                ChatPermissions(can_send_messages=False)
-            )
-            await u.effective_message.reply_text(
-                '🔒 گروه قفل شد.'
-            )
-
-        except Exception:
-            await u.effective_message.reply_text(
-                'قفل ناموفق بود.'
-            )
-
-
-async def unlock(u, c):
-    if await admin_required(u):
-        try:
-            await u.get_bot().set_chat_permissions(
-                u.effective_chat.id,
-                ChatPermissions.all_permissions()
-            )
-            await u.effective_message.reply_text(
-                '🔓 گروه باز شد.'
-            )
-
-        except Exception:
-            await u.effective_message.reply_text(
-                'بازکردن ناموفق بود.'
-            )
-
-
-async def raid(u, c):
-    if not await admin_required(u):
+async def lock(update, context):
+    if not await admin_required(update):
         return
-
-    if c.args and c.args[0].lower() in ('off', 'خاموش', '0'):
-        RAID_MODE.discard(u.effective_chat.id)
-        msg = '✅ ضدرید خاموش شد.'
-
-    else:
-        RAID_MODE.add(u.effective_chat.id)
-        msg = '🚨 ضدرید فعال شد.'
-
-    await u.effective_message.reply_text(msg)
-
-
-async def trust(u, c):
-    if not await admin_required(u):
-        return
-
-    t = await get_target(u)
-
-    if not t:
-        await u.effective_message.reply_text(
-            'روی پیام کاربر ریپلای کن.'
-        )
-        return
-
-    con = db()
-    con.execute(
-        'INSERT OR IGNORE INTO guard_trusted VALUES(?,?)',
-        (u.effective_chat.id, t.id)
-    )
-    con.commit()
-    con.close()
-
-    await u.effective_message.reply_text(
-        '✅ کاربر مطمئن شد.'
-    )
-
-
-async def untrust(u, c):
-    if not await admin_required(u):
-        return
-
-    t = await get_target(u)
-
-    if not t:
-        await u.effective_message.reply_text(
-            'روی پیام کاربر ریپلای کن.'
-        )
-        return
-
-    con = db()
-    con.execute(
-        'DELETE FROM guard_trusted WHERE chat_id=? AND user_id=?',
-        (u.effective_chat.id, t.id)
-    )
-    con.commit()
-    con.close()
-
-    await u.effective_message.reply_text(
-        'کاربر از مطمئن‌ها حذف شد.'
-    )
-
-
-def clean_domain(v):
-    v = v.lower().strip()
-    v = v if '://' in v else 'https://' + v
 
     try:
-        return (urlparse(v).hostname or '').removeprefix('www.')
+        await update.get_bot().set_chat_permissions(
+            update.effective_chat.id,
+            ChatPermissions(can_send_messages=False)
+        )
+        await update.effective_message.reply_text("🔒 گروه قفل شد.")
     except Exception:
-        return ''
+        await update.effective_message.reply_text("قفل ناموفق بود.")
+
+
+async def unlock(update, context):
+    if not await admin_required(update):
+        return
+
+    try:
+        await update.get_bot().set_chat_permissions(
+            update.effective_chat.id,
+            ChatPermissions.all_permissions()
+        )
+        await update.effective_message.reply_text("🔓 گروه باز شد.")
+    except Exception:
+        await update.effective_message.reply_text("بازکردن ناموفق بود.")
+
+
+async def raid(update, context):
+    if not await admin_required(update):
+        return
+
+    cid = update.effective_chat.id
+
+    if context.args and context.args[0].lower() in ("off", "خاموش", "0"):
+        RAID_MODE.discard(cid)
+        text = "✅ ضدرید خاموش شد."
+    else:
+        RAID_MODE.add(cid)
+        text = "🚨 ضدرید فعال شد."
+
+    await update.effective_message.reply_text(text)
+
+
+async def trust(update, context):
+    if not await admin_required(update):
+        return
+
+    target = await get_target(update)
+
+    if not target:
+        await update.effective_message.reply_text(
+            "روی پیام کاربر ریپلای کن."
+        )
+        return
+
+    con = db()
+    con.execute(
+        "INSERT OR IGNORE INTO guard_trusted VALUES(?,?)",
+        (update.effective_chat.id, target.id)
+    )
+    con.commit()
+    con.close()
+
+    await update.effective_message.reply_text("✅ کاربر مطمئن شد.")
+
+
+async def untrust(update, context):
+    if not await admin_required(update):
+        return
+
+    target = await get_target(update)
+
+    if not target:
+        await update.effective_message.reply_text(
+            "روی پیام کاربر ریپلای کن."
+        )
+        return
+
+    con = db()
+    con.execute(
+        "DELETE FROM guard_trusted WHERE chat_id=? AND user_id=?",
+        (update.effective_chat.id, target.id)
+    )
+    con.commit()
+    con.close()
+
+    await update.effective_message.reply_text(
+        "کاربر از فهرست مطمئن‌ها حذف شد."
+    )
+
+
+def clean_domain(value):
+    value = value.lower().strip()
+    if "://" not in value:
+        value = "https://" + value
+
+    try:
+        return (urlparse(value).hostname or "").removeprefix("www.")
+    except Exception:
+        return ""
 
 
 def domain_allowed(cid, url):
-    d = clean_domain(url)
+    domain = clean_domain(url)
+
+    if not domain:
+        return False
 
     con = db()
     rows = con.execute(
-        'SELECT domain FROM allowed_domains WHERE chat_id=?',
+        "SELECT domain FROM allowed_domains WHERE chat_id=?",
         (cid,)
     ).fetchall()
     con.close()
 
     return any(
-        d == r[0] or d.endswith('.' + r[0])
-        for r in rows
+        domain == row[0] or domain.endswith("." + row[0])
+        for row in rows
     )
 
 
-async def allowdomain(u, c):
-    if not await admin_required(u):
+async def allowdomain(update, context):
+    if not await admin_required(update):
         return
 
-    d = clean_domain(c.args[0]) if c.args else ''
+    domain = clean_domain(context.args[0]) if context.args else ""
 
-    if not re.fullmatch(r'[a-z0-9.-]+', d):
-        await u.effective_message.reply_text(
-            'مثال: /allowdomain example.ir'
+    if not re.fullmatch(r"[a-z0-9.-]+", domain):
+        await update.effective_message.reply_text(
+            "مثال: /allowdomain example.ir"
         )
         return
 
     con = db()
     con.execute(
-        'INSERT OR IGNORE INTO allowed_domains VALUES(?,?)',
-        (u.effective_chat.id, d)
+        "INSERT OR IGNORE INTO allowed_domains VALUES(?,?)",
+        (update.effective_chat.id, domain)
     )
     con.commit()
     con.close()
 
-    await u.effective_message.reply_text(
-        f'✅ {d} مجاز شد.'
+    await update.effective_message.reply_text(
+        f"✅ {domain} مجاز شد."
     )
 
 
-async def unallowdomain(u, c):
-    if not await admin_required(u):
+async def unallowdomain(update, context):
+    if not await admin_required(update):
         return
 
-    d = clean_domain(c.args[0]) if c.args else ''
+    domain = clean_domain(context.args[0]) if context.args else ""
 
     con = db()
     con.execute(
-        'DELETE FROM allowed_domains WHERE chat_id=? AND domain=?',
-        (u.effective_chat.id, d)
+        "DELETE FROM allowed_domains WHERE chat_id=? AND domain=?",
+        (update.effective_chat.id, domain)
     )
     con.commit()
     con.close()
 
-    await u.effective_message.reply_text(
-        'دامنه حذف شد.'
+    await update.effective_message.reply_text("دامنه حذف شد.")
+
+
+async def panel(update, context):
+    if not await admin_required(update):
+        return
+
+    await update.effective_message.reply_text(
+        "🛡 پنل امنیتی CAT GUARD",
+        reply_markup=panel_keyboard(update.effective_chat.id)
     )
 
 
-async def panel(u, c):
-    if await admin_required(u):
-        await u.effective_message.reply_text(
-            '🛡 پنل امنیتی CAT GUARD',
-            reply_markup=panel_keyboard(u.effective_chat.id)
+async def guard_status(update, context):
+    cid = update.effective_chat.id
+
+    text = "🛡 وضعیت امنیت گروه\n━━━━━━━━━━━━━━━━━━\n"
+
+    for key, name in SETTINGS.items():
+        text += (
+            f"\n{name}: "
+            f"{'🟢 روشن' if setting(cid,key) else '🔴 خاموش'}"
         )
 
-
-async def guard_status(u, c):
-    s = '🛡 وضعیت امنیت گروه\n'
-
-    s += '\n'.join(
-        f"{v}: {'🟢 روشن' if setting(u.effective_chat.id,k) else '🔴 خاموش'}"
-        for k, v in SETTINGS.items()
-    )
-
-    await u.effective_message.reply_text(s)
+    await update.effective_message.reply_text(text)
 
 
-async def guard_logs(u, c):
-    if not await admin_required(u):
+async def guard_logs(update, context):
+    if not await admin_required(update):
         return
 
     con = db()
     rows = con.execute(
-        'SELECT text FROM guard_logs '
-        'WHERE chat_id=? ORDER BY id DESC LIMIT 15',
-        (u.effective_chat.id,)
+        """
+        SELECT text FROM guard_logs
+        WHERE chat_id=?
+        ORDER BY id DESC LIMIT 15
+        """,
+        (update.effective_chat.id,)
     ).fetchall()
     con.close()
 
+    text = "📋 گزارش امنیتی\n"
+
     if rows:
-        await u.effective_message.reply_text(
-            '📋 گزارش امنیتی\n' +
-            '\n'.join('• ' + r[0] for r in rows)
-        )
+        text += "\n".join("• " + row[0] for row in rows)
     else:
-        await u.effective_message.reply_text(
-            'گزارشی وجود ندارد.'
-        )
+        text += "گزارشی وجود ندارد."
+
+    await update.effective_message.reply_text(text)
 
 
-async def stats(u, c):
+async def stats(update, context):
     con = db()
 
-    n = con.execute(
-        'SELECT COUNT(*) FROM players'
+    users = con.execute(
+        "SELECT COUNT(*) FROM players"
     ).fetchone()[0]
 
-    p = con.execute(
-        'SELECT COALESCE(SUM(points),0) FROM players'
+    points = con.execute(
+        "SELECT COALESCE(SUM(points),0) FROM players"
     ).fetchone()[0]
 
     con.close()
 
-    await u.effective_message.reply_text(
-        f'📊 آمار CAT POINT\n'
-        f'👥 کاربران: {n}\n'
-        f'💰 مجموع سکه: {p:,}'
+    await update.effective_message.reply_text(
+        f"📊 آمار CAT POINT\n"
+        f"👥 کاربران: {users:,}\n"
+        f"💰 مجموع سکه: {points:,}"
     )
 
 
-async def setwelcome(u, c):
-    if not await admin_required(u):
+async def setwelcome(update, context):
+    if not await admin_required(update):
         return
 
-    if not c.args:
-        await u.effective_message.reply_text(
-            'مثال: /setwelcome سلام {name}'
+    if not context.args:
+        await update.effective_message.reply_text(
+            "مثال: /setwelcome سلام {name}"
         )
         return
 
-    con = db()
+    text = " ".join(context.args)[:1000]
 
+    con = db()
     con.execute(
-        '''
+        """
         INSERT INTO group_config VALUES(?,?)
         ON CONFLICT(chat_id)
         DO UPDATE SET welcome_text=excluded.welcome_text
-        ''',
-        (u.effective_chat.id, ' '.join(c.args))
+        """,
+        (update.effective_chat.id, text)
     )
-
     con.commit()
     con.close()
 
-    await u.effective_message.reply_text(
-        '✅ متن خوش‌آمد ذخیره شد.'
+    await update.effective_message.reply_text(
+        "✅ متن خوش‌آمد ذخیره شد."
     )
 
 
-async def new_members(u, c):
-    chat = u.effective_chat
+# ==========================================
+# GAMES
+# ==========================================
 
-    for user in u.effective_message.new_chat_members:
+async def games_cmd(update, context):
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "✊ سنگ کاغذ قیچی",
+                callback_data="game:rps"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "🧠 سؤال ریاضی",
+                callback_data="game:math"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "🏠 منوی اصلی",
+                callback_data="home"
+            )
+        ]
+    ])
+
+    await update.effective_message.reply_text(
+        "🎮 بازی‌های CAT POINT",
+        reply_markup=keyboard
+    )
+
+
+async def challenge(update, context):
+    if not update.effective_message.reply_to_message:
+        await update.effective_message.reply_text(
+            "روی پیام یک بازیکن ریپلای کن."
+        )
+        return
+
+    target = update.effective_message.reply_to_message.from_user
+
+    if target.id == update.effective_user.id or target.is_bot:
+        await update.effective_message.reply_text(
+            "این بازیکن قابل دعوت نیست."
+        )
+        return
+
+    gid = secrets.token_hex(3)
+
+    GAMES[gid] = {
+        "owner": update.effective_user.id,
+        "target": target.id,
+        "chat_id": update.effective_chat.id,
+        "type": "rps",
+        "choices": {}
+    }
+
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "قبول دعوت",
+                callback_data=f"accept:{gid}"
+            ),
+            InlineKeyboardButton(
+                "رد دعوت",
+                callback_data=f"reject:{gid}"
+            )
+        ]
+    ])
+
+    await update.effective_message.reply_text(
+        f"🎮 دعوت بازی برای {target.first_name}",
+        reply_markup=keyboard
+    )
+
+
+# ==========================================
+# CALLBACKS
+# ==========================================
+
+async def callbacks(update, context):
+    query = update.callback_query
+    data = query.data
+    uid = query.from_user.id
+    cid = query.message.chat.id
+
+    await query.answer()
+
+    if data == "home":
+        await query.edit_message_text(
+            "🐱 منوی اصلی CAT POINT",
+            reply_markup=home_keyboard()
+        )
+        return
+
+    if data == "profile":
+        points, xp, level = get_player(uid)
+        await query.edit_message_text(
+            f"👤 پروفایل\n"
+            f"💰 سکه: {points:,}\n"
+            f"⭐ تجربه: {xp}\n"
+            f"🏅 سطح: {level}",
+            reply_markup=back_keyboard()
+        )
+        return
+
+    if data == "daily":
+        prize = claim_daily(uid)
+        await query.edit_message_text(
+            "⏳ جایزه امروز را گرفتی."
+            if prize is None
+            else f"🎉 +{prize} سکه دریافت کردی!",
+            reply_markup=back_keyboard()
+        )
+        return
+
+    if data == "top":
+        con = db()
+        rows = con.execute(
+            """
+            SELECT first_name,points,level
+            FROM players ORDER BY points DESC LIMIT 10
+            """
+        ).fetchall()
+        con.close()
+
+        text = "🏆 برترین‌ها\n"
+
+        for i, row in enumerate(rows, 1):
+            text += f"\n{i}. {row[0] or 'کاربر'} | {row[1]:,}"
+
+        await query.edit_message_text(
+            text,
+            reply_markup=back_keyboard()
+        )
+        return
+
+    if data == "shop":
+        await query.edit_message_text(
+            "🛒 فروشگاه CAT POINT",
+            reply_markup=shop_keyboard()
+        )
+        return
+
+    if data.startswith("buy:"):
+        item = data.split(":", 1)[1]
+        result, points = purchase(uid, item)
+
+        messages = {
+            "missing": "محصول پیدا نشد.",
+            "owned": "این آیتم را قبلاً خریدی.",
+            "poor": "سکه کافی نداری."
+        }
+
+        text = messages.get(
+            result,
+            f"🎉 خرید موفق!\n{SHOP[item][0]}\n💰 موجودی: {points:,}"
+        )
+
+        await query.edit_message_text(
+            text,
+            reply_markup=back_keyboard()
+        )
+        return
+
+    if data == "inventory":
+        await query.edit_message_text(
+            inventory_text(uid),
+            reply_markup=back_keyboard()
+        )
+        return
+
+    if data == "pet":
+        await query.edit_message_text(
+            pet_text(uid),
+            reply_markup=pet_keyboard()
+        )
+        return
+
+    if data == "petfeed":
+        text = await feed_pet(uid)
+
+        await query.edit_message_text(
+            text + "\n\n" + pet_text(uid),
+            reply_markup=pet_keyboard()
+        )
+        return
+
+    if data == "petplay":
+        text = await play_pet(uid)
+
+        await query.edit_message_text(
+            text + "\n\n" + pet_text(uid),
+            reply_markup=pet_keyboard()
+        )
+        return
+
+    if data == "mission":
+        await query.edit_message_text(
+            "🎯 مأموریت روزانه\n۲۰ پیام در گروه بفرست.\n🎁 جایزه: ۱۰۰ سکه",
+            reply_markup=back_keyboard()
+        )
+        return
+
+    if data == "games":
+        keyboard = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(
+                    "✊ سنگ کاغذ قیچی",
+                    callback_data="game:rps"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "🧠 سؤال ریاضی",
+                    callback_data="game:math"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "🏠 منوی اصلی",
+                    callback_data="home"
+                )
+            ]
+        ])
+
+        await query.edit_message_text(
+            "🎮 بازی‌ها",
+            reply_markup=keyboard
+        )
+        return
+
+    if data == "game:rps":
+        choices = ["سنگ", "کاغذ", "قیچی"]
+        bot_choice = random.choice(choices)
+
+        keyboard = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(
+                    "✊ سنگ",
+                    callback_data="rps:سنگ"
+                ),
+                InlineKeyboardButton(
+                    "📄 کاغذ",
+                    callback_data="rps:کاغذ"
+                ),
+                InlineKeyboardButton(
+                    "✂️ قیچی",
+                    callback_data="rps:قیچی"
+                )
+            ]
+        ])
+
+        context.user_data["rps_bot"] = bot_choice
+
+        await query.edit_message_text(
+            "انتخاب کن:",
+            reply_markup=keyboard
+        )
+        return
+
+    if data.startswith("rps:"):
+        choice = data.split(":", 1)[1]
+        bot_choice = context.user_data.get("rps_bot", "سنگ")
+
+        if choice == bot_choice:
+            text = f"🤝 مساوی!\nانتخاب تو: {choice}\nانتخاب من: {bot_choice}"
+        elif (
+            (choice == "سنگ" and bot_choice == "قیچی")
+            or (choice == "کاغذ" and bot_choice == "سنگ")
+            or (choice == "قیچی" and bot_choice == "کاغذ")
+        ):
+            add_points(uid, 25)
+            add_xp(uid, 10)
+            text = f"🎉 بردی!\n+۲۵ سکه\nانتخاب من: {bot_choice}"
+        else:
+            text = f"🤖 این بار من بردم!\nانتخاب من: {bot_choice}"
+
+        await query.edit_message_text(
+            text,
+            reply_markup=back_keyboard()
+        )
+        return
+
+    if data == "game:math":
+        a = random.randint(2, 20)
+        b = random.randint(2, 20)
+        answer = a + b
+
+        options = {answer}
+
+        while len(options) < 4:
+            options.add(answer + random.randint(-8, 8))
+
+        options = list(options)
+        random.shuffle(options)
+
+        context.user_data["math_answer"] = answer
+
+        keyboard = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(
+                    str(options[0]), callback_data=f"math:{options[0]}"
+                ),
+                InlineKeyboardButton(
+                    str(options[1]), callback_data=f"math:{options[1]}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    str(options[2]), callback_data=f"math:{options[2]}"
+                ),
+                InlineKeyboardButton(
+                    str(options[3]), callback_data=f"math:{options[3]}"
+                )
+            ]
+        ])
+
+        await query.edit_message_text(
+            f"🧠 جواب این سؤال چیست؟\n{a} + {b} = ؟",
+            reply_markup=keyboard
+        )
+        return
+
+    if data.startswith("math:"):
+        answer = context.user_data.get("math_answer")
+        selected = int(data.split(":")[1])
+
+        if answer == selected:
+            add_points(uid, 20)
+            add_xp(uid, 10)
+            text = "🎉 آفرین! +۲۰ سکه و +۱۰ تجربه"
+        else:
+            text = f"❌ جواب درست {answer} بود."
+
+        await query.edit_message_text(
+            text,
+            reply_markup=back_keyboard()
+        )
+        return
+
+    if data == "panel":
+        if not await is_admin(update):
+            await query.answer(
+                "فقط مدیران اجازه دارند.",
+                show_alert=True
+            )
+            return
+
+        await query.edit_message_text(
+            "🛡 پنل امنیتی CAT GUARD",
+            reply_markup=panel_keyboard(cid)
+        )
+        return
+
+    if data.startswith("toggle:"):
+        if not await is_admin(update):
+            await query.answer(
+                "دسترسی ندارید.",
+                show_alert=True
+            )
+            return
+
+        key = data.split(":", 1)[1]
+
+        if key not in SETTINGS:
+            return
+
+        value = 0 if setting(cid, key) else 1
+        set_setting(cid, key, value)
+
+        await query.edit_message_text(
+            "🛡 پنل امنیتی CAT GUARD",
+            reply_markup=panel_keyboard(cid)
+        )
+        return
+
+    if data == "aihelp":
+        await query.edit_message_text(
+            "🧠 برای صحبت با CAT AI از این دستور استفاده کن:\n"
+            "/ai سؤال خودت را بنویس",
+            reply_markup=back_keyboard()
+        )
+        return
+
+    if data.startswith("accept:"):
+        gid = data.split(":")[1]
+        game = GAMES.get(gid)
+
+        if not game or uid != game["target"]:
+            await query.answer("این دعوت برای تو نیست.", show_alert=True)
+            return
+
+        game["accepted"] = True
+
+        await query.edit_message_text(
+            "🎮 دعوت پذیرفته شد! از دستور /games برای شروع بازی استفاده کنید.",
+            reply_markup=back_keyboard()
+        )
+        return
+
+    if data.startswith("reject:"):
+        gid = data.split(":")[1]
+        game = GAMES.get(gid)
+
+        if game and uid == game["target"]:
+            GAMES.pop(gid, None)
+
+        await query.edit_message_text(
+            "دعوت رد شد.",
+            reply_markup=back_keyboard()
+        )
+        return
+
+
+# ==========================================
+# NEW MEMBERS / CAPTCHA
+# ==========================================
+
+async def new_members(update, context):
+    chat = update.effective_chat
+
+    for user in update.effective_message.new_chat_members:
         if user.is_bot:
-            if setting(chat.id, 'antibot'):
+            if setting(chat.id, "antibot"):
                 try:
-                    await c.bot.ban_chat_member(
+                    await context.bot.ban_chat_member(
                         chat.id,
                         user.id
                     )
@@ -1930,32 +2298,32 @@ async def new_members(u, c):
 
         ensure_player(user)
 
-        if setting(chat.id, 'welcome'):
+        if setting(chat.id, "welcome"):
             con = db()
-
-            r = con.execute(
-                'SELECT welcome_text FROM group_config WHERE chat_id=?',
+            row = con.execute(
+                "SELECT welcome_text FROM group_config WHERE chat_id=?",
                 (chat.id,)
             ).fetchone()
-
             con.close()
 
-            await u.effective_message.reply_text(
-                (
-                    r[0] if r and r[0]
-                    else '🐱 خوش اومدی {name}!'
-                ).replace('{name}', user.first_name)
+            welcome = (
+                row[0] if row and row[0]
+                else "🐱 خوش اومدی {name}!"
             )
 
-        if setting(chat.id, 'captcha'):
+            await update.effective_message.reply_text(
+                welcome.replace("{name}", user.first_name)
+            )
+
+        if setting(chat.id, "captcha"):
             a = random.randint(1, 9)
             b = random.randint(1, 9)
-            ans = a + b
+            answer = a + b
 
-            CAPTCHA_PENDING[(chat.id, user.id)] = ans
+            CAPTCHA_PENDING[(chat.id, user.id)] = answer
 
             try:
-                await c.bot.restrict_chat_member(
+                await context.bot.restrict_chat_member(
                     chat.id,
                     user.id,
                     ChatPermissions(can_send_messages=False)
@@ -1963,1260 +2331,279 @@ async def new_members(u, c):
             except Exception:
                 pass
 
-            opts = {ans}
+            options = {answer}
 
-            while len(opts) < 4:
-                opts.add(random.randint(2, 18))
+            while len(options) < 4:
+                options.add(random.randint(2, 18))
 
-            opts = list(opts)
-            random.shuffle(opts)
+            options = list(options)
+            random.shuffle(options)
 
-            kb = InlineKeyboardMarkup([
+            keyboard = InlineKeyboardMarkup([
                 [
                     InlineKeyboardButton(
-                        str(opts[0]),
-                        callback_data=f'cap:{user.id}:{opts[0]}'
+                        str(options[0]),
+                        callback_data=f"cap:{user.id}:{options[0]}"
                     ),
                     InlineKeyboardButton(
-                        str(opts[1]),
-                        callback_data=f'cap:{user.id}:{opts[1]}'
+                        str(options[1]),
+                        callback_data=f"cap:{user.id}:{options[1]}"
                     )
                 ],
                 [
                     InlineKeyboardButton(
-                        str(opts[2]),
-                        callback_data=f'cap:{user.id}:{opts[2]}'
+                        str(options[2]),
+                        callback_data=f"cap:{user.id}:{options[2]}"
                     ),
                     InlineKeyboardButton(
-                        str(opts[3]),
-                        callback_data=f'cap:{user.id}:{opts[3]}'
+                        str(options[3]),
+                        callback_data=f"cap:{user.id}:{options[3]}"
                     )
                 ]
             ])
 
-            await c.bot.send_message(
+            await context.bot.send_message(
                 chat.id,
-                f'🔐 {user.first_name}، جواب {a} + {b} چند می‌شود؟',
-                reply_markup=kb
+                f"🔐 {user.first_name}، جواب {a} + {b} چند می‌شود؟",
+                reply_markup=keyboard
             )
 
 
 # ==========================================
-# GAMES
+# MESSAGE SECURITY
 # ==========================================
 
-def games_keyboard():
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                '❌⭕ دوز',
-                callback_data='gameinfo:ttt'
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                '✊ سنگ کاغذ قیچی',
-                callback_data='gameinfo:rps'
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                '🧠 دوئل ریاضی',
-                callback_data='gameinfo:math'
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                '🏠 منوی اصلی',
-                callback_data='home'
-            )
-        ]
-    ])
-
-
-async def games_cmd(u, c):
-    await u.effective_message.reply_text(
-        '🎮 برای دعوت، روی پیام بازیکن ریپلای کن و /challenge بزن.',
-        reply_markup=games_keyboard()
-    )
-
-
-async def challenge(u, c):
-    t = await get_target(u)
-
-    if (
-        not u.effective_message.reply_to_message or
-        not t or
-        t.id == u.effective_user.id or
-        t.is_bot
-    ):
-        await u.effective_message.reply_text(
-            'روی پیام یک بازیکن ریپلای کن و /challenge بزن.'
-        )
-        return
-
-    gid = secrets.token_hex(3)
-
-    CHALLENGES[gid] = {
-        'chat_id': u.effective_chat.id,
-        'challenger': u.effective_user.id,
-        'target': t.id,
-        'challenger_name': u.effective_user.first_name,
-        'target_name': t.first_name
-    }
-
-    kb = InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                '❌⭕ دوز',
-                callback_data=f'choose:ttt:{gid}'
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                '✊ سنگ کاغذ قیچی',
-                callback_data=f'choose:rps:{gid}'
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                '🧠 ریاضی',
-                callback_data=f'choose:math:{gid}'
-            )
-        ]
-    ])
-
-    await u.effective_message.reply_text(
-        f'🎮 دعوت بازی برای {t.first_name}\n'
-        'نوع بازی را انتخاب کن:',
-        reply_markup=kb
-    )
-
-
-def ttt_keyboard(gid, b):
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                b[i] or '▫️',
-                callback_data=f'tt:{gid}:{i}'
-            )
-            for i in range(r*3, r*3+3)
-        ]
-        for r in range(3)
-    ])
-
-
-def ttt_winner(b):
-    for a, x, z in [
-        (0,1,2), (3,4,5), (6,7,8),
-        (0,3,6), (1,4,7), (2,5,8),
-        (0,4,8), (2,4,6)
-    ]:
-        if b[a] and b[a] == b[x] == b[z]:
-            return b[a]
-
-    return None
-
-
-def rps_keyboard(g):
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                '✊ سنگ',
-                callback_data=f'rp:{g}:r'
-            ),
-            InlineKeyboardButton(
-                '📄 کاغذ',
-                callback_data=f'rp:{g}:p'
-            ),
-            InlineKeyboardButton(
-                '✂️ قیچی',
-                callback_data=f'rp:{g}:s'
-            )
-        ]
-    ])
-
-
-def math_question():
-    a = random.randint(5, 20)
-    b = random.randint(2, 15)
-    op = random.choice(['+', '-', '×'])
-
-    return (
-        f'{a} {op} {b}',
-        a+b if op == '+' else a-b if op == '-' else a*b
-    )
-
-
-def math_keyboard(g, ans):
-    opts = {ans}
-
-    while len(opts) < 4:
-        opts.add(ans + random.randint(-10, 10))
-
-    opts = list(opts)
-    random.shuffle(opts)
-
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                str(opts[0]),
-                callback_data=f'ma:{g}:{opts[0]}'
-            ),
-            InlineKeyboardButton(
-                str(opts[1]),
-                callback_data=f'ma:{g}:{opts[1]}'
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                str(opts[2]),
-                callback_data=f'ma:{g}:{opts[2]}'
-            ),
-            InlineKeyboardButton(
-                str(opts[3]),
-                callback_data=f'ma:{g}:{opts[3]}'
-            )
-        ]
-    ])
-
-
-async def finish_game(c, gid, winner, text):
-    game = GAMES.pop(gid, None)
-
-    if not game:
-        return
-
-    if winner:
-        add_points(winner, 50)
-        add_xp(winner, 15)
-
-    try:
-        await c.bot.edit_message_text(
-            chat_id=game['chat_id'],
-            message_id=game['message_id'],
-            text=text + (
-                '\n\n🎁 برنده +۵۰ سکه گرفت.'
-                if winner else '\n🤝 مساوی شد.'
-            ),
-            reply_markup=back_keyboard()
-        )
-    except Exception:
-        pass
-
-
-# ==========================================
-# CALLBACKS
-# ==========================================
-
-async def callbacks(u, c):
-    q = u.callback_query
-    d = q.data
-    user = q.from_user
-    chat = q.message.chat
-
-    async def show(t, k=None):
-        try:
-            await q.edit_message_text(
-                t,
-                reply_markup=k
-            )
-        except Exception:
-            pass
-
-    # PET
-    if d == 'pet:open':
-        await q.answer()
-        await show(
-            pet_text(user.id),
-            pet_keyboard()
-        )
-        return
-
-    if d == 'pet:feed':
-        ensure_pet(user.id)
-
-        con = db()
-        con.execute('BEGIN IMMEDIATE')
-
-        points = con.execute(
-            'SELECT points FROM players WHERE user_id=?',
-            (user.id,)
-        ).fetchone()[0]
-
-        hunger = con.execute(
-            'SELECT hunger FROM pets WHERE user_id=?',
-            (user.id,)
-        ).fetchone()[0]
-
-        if points < 30:
-            con.rollback()
-            con.close()
-            await q.answer(
-                '۳۰ سکه لازم داری.',
-                show_alert=True
-            )
-            return
-
-        if hunger >= 100:
-            con.rollback()
-            con.close()
-            await q.answer(
-                'پتت سیره!',
-                show_alert=True
-            )
-            return
-
-        con.execute(
-            'UPDATE players SET points=points-30 WHERE user_id=?',
-            (user.id,)
-        )
-
-        con.execute(
-            '''
-            UPDATE pets
-            SET hunger=MIN(100,hunger+30),
-                happiness=MIN(100,happiness+5)
-            WHERE user_id=?
-            ''',
-            (user.id,)
-        )
-
-        con.commit()
-        con.close()
-
-        await q.answer('🍗 پتت غذا خورد!')
-
-        await show(
-            pet_text(user.id),
-            pet_keyboard()
-        )
-        return
-
-    if d == 'pet:play':
-        ensure_pet(user.id)
-
-        con = db()
-        con.execute('BEGIN IMMEDIATE')
-
-        xp, hunger = con.execute(
-            'SELECT xp,hunger FROM pets WHERE user_id=?',
-            (user.id,)
-        ).fetchone()
-
-        if hunger < 10:
-            con.rollback()
-            con.close()
-
-            await q.answer(
-                'پتت گرسنه است؛ اول غذا بده.',
-                show_alert=True
-            )
-            return
-
-        xp += 10
-        level = xp // 100 + 1
-
-        con.execute(
-            '''
-            UPDATE pets
-            SET xp=?,
-                level=?,
-                happiness=MIN(100,happiness+20),
-                hunger=MAX(0,hunger-5)
-            WHERE user_id=?
-            ''',
-            (xp, level, user.id)
-        )
-
-        con.commit()
-        con.close()
-
-        await q.answer('🎾 بازی انجام شد!')
-
-        await show(
-            pet_text(user.id),
-            pet_keyboard()
-        )
-        return
-
-    # HOME
-    if d == 'home':
-        await q.answer()
-        await show(
-            '🐱 CAT POINT\nیکی از بخش‌ها را انتخاب کن:',
-            home_keyboard()
-        )
-        return
-
-    if d == 'profile':
-        ensure_player(user)
-
-        p, x, l = get_player(user.id)
-
-        await q.answer()
-
-        await show(
-            f'👤 {user.first_name}\n'
-            f'💰 {p:,}\n'
-            f'⭐ XP: {x}\n'
-            f'🏅 سطح: {l}',
-            back_keyboard()
-        )
-        return
-
-    if d == 'daily':
-        ensure_player(user)
-
-        r = claim_daily(user.id)
-
-        await q.answer()
-
-        await show(
-            '⏳ قبلاً گرفتی.'
-            if r is None
-            else f'🎉 +{r} سکه گرفتی!',
-            back_keyboard()
-        )
-        return
-
-    if d == 'top':
-        con = db()
-
-        rows = con.execute(
-            'SELECT first_name,points,level FROM players '
-            'ORDER BY points DESC LIMIT 10'
-        ).fetchall()
-
-        con.close()
-
-        await q.answer()
-
-        await show(
-            '🏆 برترین‌ها\n' +
-            '\n'.join(
-                f'{i}. {n} | {p:,} | سطح {l}'
-                for i, (n, p, l) in enumerate(rows, 1)
-            ),
-            back_keyboard()
-        )
-        return
-
-    if d == 'shop':
-        await q.answer()
-        await show(
-            shop_text(),
-            shop_keyboard()
-        )
-        return
-
-    if d.startswith('buy:'):
-        item = d.split(':', 1)[1]
-
-        ensure_player(user)
-
-        r, p = purchase(user.id, item)
-
-        if r != 'success':
-            await q.answer(
-                {
-                    'owned': 'قبلاً خریدی!',
-                    'poor': 'سکه کافی نیست!',
-                    'missing': 'محصول پیدا نشد.'
-                }.get(r, 'خطا'),
-                show_alert=True
-            )
-            return
-
-        await q.answer('خرید موفق!')
-
-        await show(
-            f'🎉 خریدی: {SHOP[item][0]}\n'
-            f'💰 موجودی: {p:,}',
-            InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton(
-                        '🛒 فروشگاه',
-                        callback_data='shop'
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        '🎒 کلکسیون',
-                        callback_data='inventory'
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        '🏠 منو',
-                        callback_data='home'
-                    )
-                ]
-            ])
-        )
-        return
-
-    if d == 'inventory':
-        await q.answer()
-        await show(
-            inventory_text(user.id),
-            back_keyboard()
-        )
-        return
-
-    if d == 'mission':
-        day = datetime.now(timezone.utc).date().isoformat()
-
-        con = db()
-        r = con.execute(
-            'SELECT messages,claimed FROM missions '
-            'WHERE user_id=? AND day=?',
-            (user.id, day)
-        ).fetchone()
-        con.close()
-
-        n, cl = r or (0, 0)
-
-        await q.answer()
-
-        await show(
-            f'🎯 مأموریت\n'
-            f'💬 {n}/20\n'
-            f'🎁 ۱۰۰ سکه\n' +
-            (
-                '✅ تکمیل شد.'
-                if cl else 'در گروه فعالیت کن.'
-            ),
-            back_keyboard()
-        )
-        return
-
-    if d == 'games':
-        await q.answer()
-
-        await show(
-            '🎮 مرکز بازی\n'
-            'برای دعوت روی پیام بازیکن ریپلای کن و /challenge بزن.',
-            games_keyboard()
-        )
-        return
-
-    if d.startswith('gameinfo:'):
-        await q.answer()
-
-        await show(
-            {
-                'gameinfo:ttt': '❌⭕ دوز؛ سه علامت پشت سر هم بساز.',
-                'gameinfo:rps': '✊ سنگ کاغذ قیچی؛ هر دو بازیکن انتخاب کنند.',
-                'gameinfo:math': '🧠 اولین پاسخ درست برنده است.'
-            }.get(d, 'بازی'),
-            back_keyboard()
-        )
-        return
-
-    # SECURITY PANEL
-    if d == 'panel' or d.startswith('toggle:'):
-        if not await is_admin(u, user.id):
-            await q.answer(
-                'فقط مدیران گروه!',
-                show_alert=True
-            )
-            return
-
-        if d == 'panel':
-            await q.answer()
-
-            await show(
-                '🛡 پنل امنیتی CAT GUARD',
-                panel_keyboard(chat.id)
-            )
-            return
-
-        key = d.split(':', 1)[1]
-
-        if key not in SETTINGS:
-            await q.answer('گزینه نامعتبر')
-            return
-
-        set_setting(
-            chat.id,
-            key,
-            0 if setting(chat.id, key) else 1
-        )
-
-        await q.answer('تغییر کرد')
-
-        await show(
-            '🛡 پنل امنیتی CAT GUARD',
-            panel_keyboard(chat.id)
-        )
-        return
-
-    # CAPTCHA
-    if d.startswith('cap:'):
-        _, uid, ans = d.split(':')
-        uid = int(uid)
-
-        if user.id != uid:
-            await q.answer(
-                'این کپچا برای شما نیست.',
-                show_alert=True
-            )
-            return
-
-        if CAPTCHA_PENDING.get((chat.id, uid)) == int(ans):
-            CAPTCHA_PENDING.pop((chat.id, uid), None)
-
-            try:
-                await c.bot.restrict_chat_member(
-                    chat.id,
-                    uid,
-                    ChatPermissions.all_permissions()
-                )
-            except Exception:
-                pass
-
-            await q.answer('تأیید شد!')
-            await show('✅ ورود تأیید شد.')
-
-        else:
-            await q.answer(
-                'پاسخ اشتباه است.',
-                show_alert=True
-            )
-
-        return
-
-    # CHALLENGE
-    if d.startswith('choose:'):
-        _, kind, gid = d.split(':')
-        it = CHALLENGES.get(gid)
-
-        if not it or user.id != it['challenger']:
-            await q.answer(
-                'دعوت نامعتبر است.',
-                show_alert=True
-            )
-            return
-
-        it['kind'] = kind
-
-        await q.answer('دعوت ارسال شد')
-
-        await show(
-            f"🎮 {it['challenger_name']} در برابر {it['target_name']}\n"
-            'بازیکن دوم قبول کند:',
-            InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton(
-                        '✅ قبول',
-                        callback_data=f'accept:{gid}'
-                    ),
-                    InlineKeyboardButton(
-                        '❌ رد',
-                        callback_data=f'reject:{gid}'
-                    )
-                ]
-            ])
-        )
-        return
-
-    if d.startswith('accept:'):
-        gid = d.split(':')[1]
-        it = CHALLENGES.get(gid)
-
-        if not it or user.id != it['target']:
-            await q.answer(
-                'این دعوت برای شما نیست.',
-                show_alert=True
-            )
-            return
-
-        g = {
-            'chat_id': chat.id,
-            'message_id': q.message.message_id,
-            'p1': it['challenger'],
-            'p2': it['target'],
-            'n1': it['challenger_name'],
-            'n2': it['target_name'],
-            'kind': it['kind']
-        }
-
-        GAMES[gid] = g
-        CHALLENGES.pop(gid, None)
-
-        await q.answer('شروع شد!')
-
-        if g['kind'] == 'ttt':
-            g.update(
-                board=[None]*9,
-                turn=g['p1']
-            )
-
-            await show(
-                f"❌ {g['n1']} | ⭕ {g['n2']}\n"
-                f"نوبت {g['n1']}",
-                ttt_keyboard(gid, g['board'])
-            )
-
-        elif g['kind'] == 'rps':
-            g['choices'] = {}
-
-            await show(
-                'هر دو بازیکن انتخاب خود را ثبت کنند.',
-                rps_keyboard(gid)
-            )
-
-        else:
-            question, ans = math_question()
-            g['answer'] = ans
-
-            await show(
-                f'🧠 {question} = ؟',
-                math_keyboard(gid, ans)
-            )
-
-        return
-
-    if d.startswith('reject:'):
-        gid = d.split(':')[1]
-        it = CHALLENGES.get(gid)
-
-        if not it or user.id != it['target']:
-            await q.answer(
-                'دعوت برای شما نیست.',
-                show_alert=True
-            )
-            return
-
-        CHALLENGES.pop(gid, None)
-
-        await q.answer('رد شد')
-        await show('❌ دعوت رد شد.')
-        return
-
-    if d.startswith('tt:'):
-        _, gid, pos = d.split(':')
-        pos = int(pos)
-
-        g = GAMES.get(gid)
-
-        if (
-            not g or
-            g['kind'] != 'ttt' or
-            user.id not in (g['p1'], g['p2'])
-        ):
-            await q.answer('بازی یا بازیکن نامعتبر است.')
-            return
-
-        if user.id != g['turn']:
-            await q.answer(
-                'نوبت شما نیست.',
-                show_alert=True
-            )
-            return
-
-        if g['board'][pos]:
-            await q.answer(
-                'خانه پر است.',
-                show_alert=True
-            )
-            return
-
-        mark = '❌' if user.id == g['p1'] else '⭕'
-        g['board'][pos] = mark
-
-        w = ttt_winner(g['board'])
-
-        if w:
-            await q.answer()
-
-            await finish_game(
-                c,
-                gid,
-                g['p1'] if w == '❌' else g['p2'],
-                f'🏆 {g["n1"] if w=="❌" else g["n2"]} برنده دوز شد!'
-            )
-            return
-
-        if all(g['board']):
-            await q.answer()
-            await finish_game(
-                c,
-                gid,
-                None,
-                '🤝 دوز مساوی شد.'
-            )
-            return
-
-        g['turn'] = (
-            g['p2']
-            if user.id == g['p1']
-            else g['p1']
-        )
-
-        await q.answer()
-
-        await show(
-            f'نوبت: {g["n1"] if g["turn"]==g["p1"] else g["n2"]}',
-            ttt_keyboard(gid, g['board'])
-        )
-        return
-
-    if d.startswith('rp:'):
-        _, gid, ch = d.split(':')
-        g = GAMES.get(gid)
-
-        if (
-            not g or
-            g['kind'] != 'rps' or
-            user.id not in (g['p1'], g['p2'])
-        ):
-            await q.answer('بازی نامعتبر است.')
-            return
-
-        if user.id in g['choices']:
-            await q.answer(
-                'انتخاب ثبت شده.',
-                show_alert=True
-            )
-            return
-
-        g['choices'][user.id] = ch
-
-        await q.answer('ثبت شد')
-
-        if len(g['choices']) < 2:
-            await show(
-                'انتخاب ثبت شد؛ منتظر نفر دوم...',
-                rps_keyboard(gid)
-            )
-            return
-
-        a = g['choices'][g['p1']]
-        b = g['choices'][g['p2']]
-
-        names = {
-            'r': 'سنگ',
-            'p': 'کاغذ',
-            's': 'قیچی'
-        }
-
-        res = (
-            0 if a == b
-            else (
-                1 if {'r': 's', 's': 'p', 'p': 'r'}[a] == b
-                else 2
-            )
-        )
-
-        await finish_game(
-            c,
-            gid,
-            None if res == 0 else (
-                g['p1'] if res == 1 else g['p2']
-            ),
-            f"{g['n1']}: {names[a]}\n"
-            f"{g['n2']}: {names[b]}\n" +
-            (
-                'مساوی!'
-                if res == 0
-                else f"🏆 {g['n1'] if res==1 else g['n2']} برنده شد!"
-            )
-        )
-        return
-
-    if d.startswith('ma:'):
-        _, gid, ans = d.split(':')
-        g = GAMES.get(gid)
-
-        if (
-            not g or
-            g['kind'] != 'math' or
-            user.id not in (g['p1'], g['p2'])
-        ):
-            await q.answer('بازی نامعتبر است.')
-            return
-
-        if int(ans) == g['answer']:
-            await q.answer('درست!')
-
-            await finish_game(
-                c,
-                gid,
-                user.id,
-                f"🏆 {g['n1'] if user.id==g['p1'] else g['n2']} برنده دوئل شد!"
-            )
-
-        else:
-            await q.answer(
-                'اشتباهه؛ دوباره تلاش کن.',
-                show_alert=True
-            )
-
-        return
-
-    await q.answer()
-
-
-# ==========================================
-# MESSAGE GUARD
-# ==========================================
-
-def normalize_text(t):
-    trans = {
-        'ي': 'ی',
-        'ك': 'ک',
-        '۰': '0',
-        '۱': '1',
-        '۲': '2',
-        '۳': '3',
-        '۴': '4',
-        '۵': '5',
-        '۶': '6',
-        '۷': '7',
-        '۸': '8',
-        '۹': '9',
-        '‌': ' ',
-        'ـ': ''
-    }
-
-    for a, b in trans.items():
-        t = t.replace(a, b)
-
-    return re.sub(r'\s+', ' ', t.lower()).strip()
-
-
-async def guard_message(u, c):
-    m = u.effective_message
-    chat = u.effective_chat
-    user = u.effective_user
-
-    if not m or not user or chat.type == ChatType.PRIVATE:
-        return
-
-    RECENT_MESSAGES[chat.id].append(m.message_id)
-
-    if user.is_bot:
+async def message_handler(update, context):
+    msg = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+
+    if not msg or not user or chat.type == ChatType.PRIVATE:
         return
 
     ensure_player(user)
 
-    text = m.text or m.caption or ''
-    norm = normalize_text(text)
+    cid = chat.id
+    uid = user.id
 
-    # جایزه گفتن کلمه مستقل «کت»
-    # برای هر کاربر فقط یک‌بار در هر ۶۰ ثانیه
-    if re.search(r'(?<!\w)کت(?!\w)', norm, flags=re.UNICODE):
-        if reward_for_cat_word(user.id):
+    RECENT_MESSAGES[cid].append(msg.message_id)
+
+    if user.is_bot:
+        return
+
+    if await is_admin(update, uid) or trusted(cid, uid):
+        return
+
+    text = msg.text or msg.caption or ""
+
+    # CAPTCHA restriction
+    if (cid, uid) in CAPTCHA_PENDING:
+        if setting(cid, "captcha"):
             try:
-                await m.reply_text(
-                    '🐱 کلمهٔ «کت» رو گفتی!\n'
-                    '💰 +۱۰۰۰ سکه گرفتی!'
-                )
+                await msg.delete()
             except Exception:
                 pass
+            return
 
-    if await is_admin(u, user.id):
-        return
+    # Raid protection
+    if cid in RAID_MODE:
+        times = MESSAGE_TIMES[(cid, uid)]
+        now = time.time()
+        times.append(now)
 
-    con = db()
+        while times and now - times[0] > 10:
+            times.popleft()
 
-    trusted = con.execute(
-        'SELECT 1 FROM guard_trusted WHERE chat_id=? AND user_id=?',
-        (chat.id, user.id)
-    ).fetchone()
+        if len(times) > 5:
+            try:
+                await msg.delete()
+            except Exception:
+                pass
+            return
 
-    con.close()
+    # Antispam
+    if setting(cid, "antispam"):
+        times = MESSAGE_TIMES[(cid, uid)]
+        now = time.time()
+        times.append(now)
 
-    if trusted:
-        return
+        while times and now - times[0] > 8:
+            times.popleft()
 
-    now = time.time()
-    key = (chat.id, user.id)
+        if len(times) > 6:
+            try:
+                await msg.delete()
+                await context.bot.restrict_chat_member(
+                    cid,
+                    uid,
+                    ChatPermissions(can_send_messages=False),
+                    until_date=int(time.time()) + 30
+                )
+                log_event(cid, f"اسپم کاربر {uid}")
+            except Exception:
+                pass
+            return
 
-    delay = SLOWMODE_CACHE.get(chat.id, 0)
-    prev = SLOWMODE_TIMES.get(key, 0)
-
-    if delay and now-prev < delay:
+    # Antiforward
+    if setting(cid, "antiforward") and msg.forward_origin:
         try:
-            await m.delete()
+            await msg.delete()
         except Exception:
             pass
         return
 
-    if delay:
-        SLOWMODE_TIMES[key] = now
+    # Antilink
+    if setting(cid, "antilink"):
+        links = URL_PATTERN.findall(text)
 
-    if now-XP_COOLDOWN.get(key, 0) > 60:
-        XP_COOLDOWN[key] = now
+        for link in links:
+            if not domain_allowed(cid, link):
+                try:
+                    await msg.delete()
+                    log_event(cid, f"لینک حذف شد از {uid}")
+                except Exception:
+                    pass
+                return
 
-        if add_xp(user.id, random.randint(3, 8)):
+    # Bad words
+    if setting(cid, "badwords"):
+        lowered = text.lower()
+
+        if any(word.lower() in lowered for word in BAD_WORDS):
             try:
-                await m.reply_text(
-                    '🎉 سطح جدید گرفتی! پاداش سطح هم دریافت شد.'
-                )
+                await msg.delete()
+                log_event(cid, f"کلمه فیلترشده از {uid}")
             except Exception:
                 pass
+            return
 
+    # Anti-ad
+    if setting(cid, "antiad"):
+        if (
+            "تبلیغ" in text.lower()
+            and ("http" in text.lower() or "t.me/" in text.lower())
+        ):
+            try:
+                await msg.delete()
+            except Exception:
+                pass
+            return
+
+    # Mission progress
     today = datetime.now(timezone.utc).date().isoformat()
 
     con = db()
-
     con.execute(
-        '''
+        """
         INSERT INTO missions(user_id,day,messages)
         VALUES(?,?,1)
         ON CONFLICT(user_id,day)
         DO UPDATE SET messages=messages+1
-        ''',
-        (user.id, today)
+        """,
+        (uid, today)
     )
 
-    r = con.execute(
-        'SELECT messages,claimed FROM missions WHERE user_id=? AND day=?',
-        (user.id, today)
+    row = con.execute(
+        """
+        SELECT messages,claimed
+        FROM missions WHERE user_id=? AND day=?
+        """,
+        (uid, today)
     ).fetchone()
 
-    if r and r[0] >= 20 and not r[1]:
+    if row and row[0] >= 20 and not row[1]:
         con.execute(
-            'UPDATE missions SET claimed=1 WHERE user_id=? AND day=?',
-            (user.id, today)
+            """
+            UPDATE missions SET claimed=1
+            WHERE user_id=? AND day=?
+            """,
+            (uid, today)
+        )
+        con.execute(
+            "UPDATE players SET points=MIN(?,points+100) WHERE user_id=?",
+            (MAX_POINTS, uid)
         )
 
-        con.execute(
-            'UPDATE players SET points=MIN(?,points+100) WHERE user_id=?',
-            (MAX_POINTS, user.id)
+        con.commit()
+        con.close()
+
+        await msg.reply_text(
+            "🎯 مأموریت تکمیل شد!\n🎁 +۱۰۰ سکه دریافت کردی."
         )
-
-        notify = True
-
     else:
-        notify = False
+        con.commit()
+        con.close()
 
-    con.commit()
-    con.close()
+    # XP cooldown
+    key = (cid, uid)
+    now = time.time()
 
-    if notify:
-        try:
-            await m.reply_text(
-                '🎯 مأموریت کامل شد! +۱۰۰ سکه گرفتی.'
-            )
-        except Exception:
-            pass
+    if now - USER_AI_TIMES.get(("xp", key), 0) > 60:
+        USER_AI_TIMES[("xp", key)] = now
 
-    if chat.id in RAID_MODE and setting(chat.id, 'raid'):
-        try:
-            await m.delete()
-        except Exception:
-            pass
-        return
-
-    if setting(chat.id, 'antispam'):
-        q = MESSAGE_TIMES[key]
-        q.append(now)
-
-        while q and now-q[0] > 8:
-            q.popleft()
-
-        if len(q) >= 6:
-            try:
-                await m.delete()
-
-                await c.bot.restrict_chat_member(
-                    chat.id,
-                    user.id,
-                    ChatPermissions(can_send_messages=False),
-                    until_date=int(time.time())+60
-                )
-
-                log_event(
-                    chat.id,
-                    f'ضداسپم: {user.id}'
-                )
-
-            except Exception:
-                pass
-
-            return
-
-    if (
-        setting(chat.id, 'antilink') and
-        any(
-            not domain_allowed(chat.id, x)
-            for x in URL_PATTERN.findall(text)
-        )
-    ):
-        try:
-            await m.delete()
-            log_event(
-                chat.id,
-                f'حذف لینک از {user.id}'
-            )
-        except Exception:
-            pass
-        return
-
-    if (
-        setting(chat.id, 'badwords') and
-        any(normalize_text(w) in norm for w in BAD_WORDS)
-    ):
-        try:
-            await m.delete()
-            log_event(
-                chat.id,
-                f'فیلتر کلمات: {user.id}'
-            )
-        except Exception:
-            pass
-        return
-
-    if setting(chat.id, 'antiad') and len(URL_PATTERN.findall(text)) >= 3:
-        try:
-            await m.delete()
-            log_event(
-                chat.id,
-                f'ضدتبلیغات: {user.id}'
-            )
-        except Exception:
-            pass
-        return
-
-    if setting(chat.id, 'antiforward') and m.forward_origin:
-        try:
-            await m.delete()
-        except Exception:
-            pass
+        if add_xp(uid, 5):
+            await msg.reply_text("⭐ تبریک! سطح جدید گرفتی.")
 
 
 # ==========================================
-# EXTRA COMMANDS
+# CAPTCHA CALLBACK
 # ==========================================
 
-async def slowmode(u, c):
-    if not await admin_required(u):
+async def captcha_callback(update, context):
+    query = update.callback_query
+    parts = query.data.split(":")
+
+    if len(parts) != 3:
+        await query.answer()
         return
 
-    if not c.args or not c.args[0].isdigit():
-        await u.effective_message.reply_text(
-            'مثال: /slowmode 10 | خاموش: /slowmode 0'
+    target_id = int(parts[1])
+    selected = int(parts[2])
+    cid = query.message.chat.id
+
+    if query.from_user.id != target_id:
+        await query.answer(
+            "این آزمون برای کاربر دیگری است.",
+            show_alert=True
         )
         return
 
-    n = max(0, min(int(c.args[0]), 3600))
-    SLOWMODE_CACHE[u.effective_chat.id] = n
+    answer = CAPTCHA_PENDING.get((cid, target_id))
 
-    await u.effective_message.reply_text(
-        f'🐢 اسلومود: {n} ثانیه'
-    )
-
-
-async def backup(u, c):
-    if not await admin_required(u):
+    if answer is None:
+        await query.answer("این آزمون منقضی شده است.")
         return
 
-    try:
-        with open(DB_PATH, 'rb') as f:
-            await c.bot.send_document(
-                u.effective_chat.id,
-                document=f,
-                filename='cat_point_backup.db',
-                caption='💾 پشتیبان CAT POINT'
-            )
+    if selected == answer:
+        CAPTCHA_PENDING.pop((cid, target_id), None)
 
-    except Exception:
-        await u.effective_message.reply_text(
-            'پشتیبان‌گیری ناموفق بود.'
+        try:
+            await context.bot.restrict_chat_member(
+                cid,
+                target_id,
+                ChatPermissions.all_permissions()
+            )
+        except Exception:
+            pass
+
+        await query.edit_message_text(
+            f"✅ {query.from_user.first_name} تأیید شد!"
+        )
+    else:
+        await query.answer(
+            "❌ جواب اشتباه است.",
+            show_alert=True
         )
 
 
 # ==========================================
-# PERSIAN COMMANDS
+# ERROR HANDLER
 # ==========================================
 
-PERSIAN_COMMANDS = {
-    'شروع': start,
-    'راهنما': help_cmd,
-    'پروفایل': profile,
-    'موجودی': balance,
-    'روزانه': daily,
-    'برترین': top,
-    'انتقال': pay,
-    'فروشگاه': shop,
-    'خرید': buy,
-    'کلکسیون': inventory_cmd,
-    'ماموریت': mission,
-    'بازی': games_cmd,
-    'چالش': challenge,
-    'پنل': panel,
-    'آمار': stats,
-    'وضعیت': guard_status,
-    'گزارشات': guard_logs,
-    'اخطار': warn,
-    'حذف_اخطار': unwarn,
-    'سکوت': mute,
-    'آزاد': unmute,
-    'مسدود': ban,
-    'رفع_مسدود': unban,
-    'اخراج': kick,
-    'حذف': del_cmd,
-    'پاکسازی': purge,
-    'سنجاق': pin,
-    'مدیران': admins,
-    'آیدی': id_cmd,
-    'گزارش': report,
-    'قفل': lock,
-    'بازکردن': unlock,
-    'ضدرید': raid,
-    'اعتماد': trust,
-    'بی_اعتماد': untrust,
-    'دامنه_مجاز': allowdomain,
-    'حذف_دامنه': unallowdomain,
-    'خوشامد': setwelcome,
-    'پشتیبان': backup,
-    'اسلومود': slowmode,
-    'پنل_مالک': ownerpanel,
-    'شارژ': rich,
-    'افزودن_سکه': addpoints,
-    'تنظیم_سکه': setpoints,
-    'کسر_سکه': removepoints,
-    'اقتصاد': economy,
-    'ثروتمندترین': wealth,
-    'تاریخچه': history,
-
-    # دستورات پت
-    'پت': pet_cmd,
-    'غذا': feed_pet,
-    'بازی_با_پت': play_pet,
-    'اسم_پت': rename_pet
-}
-
-
-async def persian_command_router(u, c):
-    m = u.effective_message
-
-    if not m or not m.text:
-        return
-
-    parts = m.text.strip().split()
-    cmd = parts[0].split('@')[0].lstrip('/')
-
-    if cmd not in PERSIAN_COMMANDS:
-        return
-
-    await PERSIAN_COMMANDS[cmd](
-        u,
-        SimpleNamespace(
-            bot=c.bot,
-            args=parts[1:]
-        )
-    )
-
-
-async def error_handler(u, c):
+async def error_handler(update, context):
     log.exception(
-        'Bot error: %s',
-        c.error
+        "Unhandled error",
+        exc_info=context.error
     )
 
 
@@ -3227,7 +2614,7 @@ async def error_handler(u, c):
 def main():
     if not TOKEN:
         raise RuntimeError(
-            'متغیر BOT_TOKEN تنظیم نشده است.'
+            "BOT_TOKEN تنظیم نشده است."
         )
 
     init_db()
@@ -3235,109 +2622,93 @@ def main():
     app = Application.builder().token(TOKEN).build()
 
     commands = {
-        'start': start,
-        'help': help_cmd,
-        'me': profile,
-        'balance': balance,
-        'daily': daily,
-        'top': top,
-        'pay': pay,
-        'shop': shop,
-        'buy': buy,
-        'inventory': inventory_cmd,
-        'mission': mission,
-        'games': games_cmd,
-        'challenge': challenge,
-
-        'panel': panel,
-        'stats': stats,
-        'guardstatus': guard_status,
-        'guardlog': guard_logs,
-
-        'warn': warn,
-        'unwarn': unwarn,
-        'mute': mute,
-        'unmute': unmute,
-        'ban': ban,
-        'unban': unban,
-        'kick': kick,
-        'del': del_cmd,
-        'purge': purge,
-        'pin': pin,
-        'admins': admins,
-        'id': id_cmd,
-        'report': report,
-        'lock': lock,
-        'unlock': unlock,
-        'raid': raid,
-        'trust': trust,
-        'untrust': untrust,
-        'allowdomain': allowdomain,
-        'unallowdomain': unallowdomain,
-        'setwelcome': setwelcome,
-        'backup': backup,
-        'slowmode': slowmode,
-
-        'ownerpanel': ownerpanel,
-        'rich': rich,
-        'addpoints': addpoints,
-        'setpoints': setpoints,
-        'removepoints': removepoints,
-        'economy': economy,
-        'wealth': wealth,
-        'history': history,
-
-        # Pet commands
-        'pet': pet_cmd,
-        'feed': feed_pet,
-        'playpet': play_pet,
-        'renamepet': rename_pet
+        "start": start,
+        "help": help_cmd,
+        "me": profile,
+        "balance": balance,
+        "daily": daily,
+        "top": top,
+        "shop": shop,
+        "buy": buy,
+        "inventory": inventory_cmd,
+        "pay": pay,
+        "mission": mission,
+        "pet": pet_cmd,
+        "renamepet": rename_pet,
+        "ai": ai_cmd,
+        "ownerpanel": ownerpanel,
+        "rich": rich,
+        "addpoints": addpoints,
+        "setpoints": setpoints,
+        "removepoints": removepoints,
+        "economy": economy,
+        "warn": warn,
+        "unwarn": unwarn,
+        "mute": mute,
+        "unmute": unmute,
+        "ban": ban,
+        "unban": unban,
+        "kick": kick,
+        "pin": pin,
+        "admins": admins,
+        "id": id_cmd,
+        "report": report,
+        "del": del_cmd,
+        "purge": purge,
+        "lock": lock,
+        "unlock": unlock,
+        "raid": raid,
+        "trust": trust,
+        "untrust": untrust,
+        "allowdomain": allowdomain,
+        "unallowdomain": unallowdomain,
+        "panel": panel,
+        "guardstatus": guard_status,
+        "guardlog": guard_logs,
+        "stats": stats,
+        "setwelcome": setwelcome,
+        "games": games_cmd,
+        "challenge": challenge,
     }
 
     for name, handler in commands.items():
         app.add_handler(
-            CommandHandler(name, handler),
-            group=0
+            CommandHandler(name, handler)
         )
 
     app.add_handler(
-        MessageHandler(
-            filters.TEXT & filters.Regex(r'^/'),
-            persian_command_router
-        ),
-        group=0
+        CallbackQueryHandler(
+            captcha_callback,
+            pattern=r"^cap:"
+        )
     )
 
     app.add_handler(
-        CallbackQueryHandler(callbacks),
-        group=0
+        CallbackQueryHandler(callbacks)
     )
 
     app.add_handler(
         MessageHandler(
             filters.StatusUpdate.NEW_CHAT_MEMBERS,
             new_members
-        ),
-        group=1
+        )
     )
 
     app.add_handler(
         MessageHandler(
-            filters.ChatType.GROUPS &
-            ~filters.StatusUpdate.ALL,
-            guard_message
-        ),
-        group=1
+            filters.ALL & ~filters.StatusUpdate.ALL,
+            message_handler
+        )
     )
 
     app.add_error_handler(error_handler)
 
-    log.info('CAT POINT + CAT GUARD started')
+    log.info("CAT GUARD started successfully")
 
     app.run_polling(
-        drop_pending_updates=True
+        allowed_updates=Update.ALL_TYPES
     )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
