@@ -1,1755 +1,1433 @@
 
 import os
 import re
+import json
+import time
 import random
 import sqlite3
 import logging
-import hashlib
-from datetime import datetime, date, timedelta
+from datetime import datetime, timedelta
 
 from telegram import (
-    Update, InlineKeyboardButton, InlineKeyboardMarkup
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
 )
 from telegram.constants import ChatType
 from telegram.ext import (
-    Application, CommandHandler, MessageHandler,
-    CallbackQueryHandler, ContextTypes, filters
+    Application,
+    CommandHandler,
+    MessageHandler,
+    CallbackQueryHandler,
+    ContextTypes,
+    filters,
 )
 
-# =====================================================
-# CAT BOT - SINGLE FILE EDITION
-# =====================================================
+# ================= CONFIG =================
 
 TOKEN = os.getenv("BOT_TOKEN", "")
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
-DB_FILE = "cat_bot.db"
+DB = "cat_bot.db"
 
-logging.basicConfig(level=logging.INFO)
+PREFIX = "پیو"
+START_GP = 500
+START_GEMS = 10
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
 log = logging.getLogger("CATBOT")
 
-GIFTS = {
-    "cat": ("🐱 کت معمولی", 50, 5),
-    "cute": ("😻 کت ناز", 100, 10),
-    "gold": ("🐈 کت طلایی", 250, 25),
-    "royal": ("👑 کت سلطنتی", 500, 50),
-    "diamond": ("💎 کت الماسی", 1000, 100),
-}
 
-ELEMENTS = ["آتش", "یخ", "سم", "سایه", "نور"]
+# ================= DATABASE =================
 
-PERKS = {
-    "تانک": "افزایش HP فانتزی",
-    "سرعتی": "افزایش XP مأموریت",
-    "درمانگر": "افزایش پاداش درمان",
-    "شانس": "افزایش شانس جایزه ثابت",
-}
-
-FONT_MAP = {
-    "bold": str.maketrans(
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
-        "𝗔𝗕𝗖𝗗𝗘𝗙𝗚𝗛𝗜𝗝𝗞𝗟𝗠𝗡𝗢𝗣𝗤𝗥𝗦𝗧𝗨𝗩𝗪𝗫𝗬𝗭"
-        "𝗮𝗯𝗰𝗱𝗲𝗳𝗴𝗵𝗶𝗷𝗸𝗹𝗺𝗻𝗼𝗽𝗾𝗿𝘀𝘁𝘂𝘃𝘄𝘅𝘆𝘇"
-    ),
-    "italic": str.maketrans(
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
-        "𝘈𝘉𝘊𝘋𝘌𝘍𝘎𝘏𝘐𝘑𝘒𝘓𝘔𝘕𝘖𝘗𝘘𝘙𝘚𝘛𝘜𝘝𝘞𝘟𝘠𝘡"
-        "𝘢𝘣𝘤𝘥𝘦𝘧𝘨𝘩𝘪𝘫𝘬𝘭𝘮𝘯𝘰𝘱𝘲𝘳𝘴𝘵𝘶𝘷𝘸𝘹𝘺𝘻"
-    )
-}
-
-# =====================================================
-# DATABASE
-# =====================================================
-
-def db():
-    con = sqlite3.connect(DB_FILE, timeout=20)
+def connect():
+    con = sqlite3.connect(DB)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA foreign_keys=ON")
     return con
 
 
 def init_db():
-    con = db()
+    con = connect()
+    cur = con.cursor()
 
-    con.executescript("""
+    cur.execute("""
     CREATE TABLE IF NOT EXISTS users(
-        id INTEGER PRIMARY KEY,
-        username TEXT DEFAULT '',
-        name TEXT DEFAULT '',
-        coins INTEGER DEFAULT 100,
-        gems INTEGER DEFAULT 0,
+        uid INTEGER PRIMARY KEY,
+        name TEXT,
+        gp INTEGER DEFAULT 500,
+        gems INTEGER DEFAULT 10,
         points INTEGER DEFAULT 0,
         xp INTEGER DEFAULT 0,
         level INTEGER DEFAULT 1,
+        daily TEXT DEFAULT '',
         streak INTEGER DEFAULT 0,
-        last_daily TEXT DEFAULT '',
-        banned INTEGER DEFAULT 0,
-        perk TEXT DEFAULT '',
-        title TEXT DEFAULT '',
-        badge TEXT DEFAULT '',
-        art_profile INTEGER DEFAULT 0,
-        created TEXT DEFAULT ''
-    );
+        messages INTEGER DEFAULT 0,
+        banned INTEGER DEFAULT 0
+    )
+    """)
 
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS inventory(
+        uid INTEGER,
+        item TEXT,
+        amount INTEGER DEFAULT 0,
+        PRIMARY KEY(uid,item)
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS squads(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT UNIQUE,
+        leader INTEGER,
+        treasury INTEGER DEFAULT 0
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS squad_members(
+        uid INTEGER PRIMARY KEY,
+        squad INTEGER,
+        role TEXT DEFAULT 'member'
+    )
+    """)
+
+    cur.execute("""
     CREATE TABLE IF NOT EXISTS gifts(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         sender INTEGER,
         receiver INTEGER,
         gift TEXT,
-        points INTEGER,
         created TEXT
-    );
+    )
+    """)
 
-    CREATE TABLE IF NOT EXISTS inventory(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER,
-        item TEXT,
-        amount INTEGER DEFAULT 1
-    );
-
-    CREATE TABLE IF NOT EXISTS tasks(
-        user_id INTEGER,
-        task_date TEXT,
-        task_name TEXT,
-        progress INTEGER DEFAULT 0,
-        target INTEGER DEFAULT 1,
-        reward INTEGER DEFAULT 50,
-        claimed INTEGER DEFAULT 0,
-        PRIMARY KEY(user_id, task_date, task_name)
-    );
-
-    CREATE TABLE IF NOT EXISTS squads(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE,
-        leader INTEGER,
-        treasury INTEGER DEFAULT 0,
-        banner TEXT DEFAULT '🐱',
-        level INTEGER DEFAULT 1,
-        mine_balance INTEGER DEFAULT 0,
-        last_mine TEXT DEFAULT ''
-    );
-
-    CREATE TABLE IF NOT EXISTS squad_members(
-        squad_id INTEGER,
-        user_id INTEGER UNIQUE,
-        role TEXT DEFAULT 'عضو',
-        joined TEXT,
-        PRIMARY KEY(squad_id,user_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS squad_log(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        squad_id INTEGER,
-        user_id INTEGER,
-        action TEXT,
-        amount INTEGER DEFAULT 0,
-        created TEXT
-    );
-
+    cur.execute("""
     CREATE TABLE IF NOT EXISTS codes(
         code TEXT PRIMARY KEY,
-        reward_type TEXT,
-        amount INTEGER,
-        max_uses INTEGER,
-        uses INTEGER DEFAULT 0
-    );
+        reward INTEGER,
+        uses INTEGER
+    )
+    """)
 
+    cur.execute("""
     CREATE TABLE IF NOT EXISTS code_users(
         code TEXT,
-        user_id INTEGER,
-        PRIMARY KEY(code,user_id)
-    );
+        uid INTEGER,
+        PRIMARY KEY(code,uid)
+    )
+    """)
 
+    cur.execute("""
     CREATE TABLE IF NOT EXISTS polls(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        chat_id INTEGER,
         creator INTEGER,
         question TEXT,
-        options TEXT,
-        votes TEXT DEFAULT '{}'
-    );
+        options TEXT
+    )
+    """)
 
-    CREATE TABLE IF NOT EXISTS art(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        owner INTEGER,
-        file_id TEXT,
-        name TEXT,
-        price INTEGER DEFAULT 0,
-        for_sale INTEGER DEFAULT 0
-    );
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS votes(
+        poll INTEGER,
+        uid INTEGER,
+        choice INTEGER,
+        PRIMARY KEY(poll,uid)
+    )
+    """)
 
-    CREATE TABLE IF NOT EXISTS bosses(
-        chat_id INTEGER PRIMARY KEY,
-        name TEXT,
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS boss(
+        chat INTEGER PRIMARY KEY,
         hp INTEGER,
         max_hp INTEGER,
-        active INTEGER DEFAULT 1,
-        winner INTEGER DEFAULT 0,
-        last_hit INTEGER DEFAULT 0
-    );
+        reward INTEGER
+    )
+    """)
 
+    cur.execute("""
     CREATE TABLE IF NOT EXISTS boss_damage(
-        chat_id INTEGER,
-        user_id INTEGER,
-        damage INTEGER DEFAULT 0,
-        PRIMARY KEY(chat_id,user_id)
-    );
+        chat INTEGER,
+        uid INTEGER,
+        damage INTEGER,
+        PRIMARY KEY(chat,uid)
+    )
+    """)
 
-    CREATE TABLE IF NOT EXISTS league(
-        user_id INTEGER,
-        week TEXT,
-        score INTEGER DEFAULT 0,
-        division TEXT DEFAULT 'برنز',
-        PRIMARY KEY(user_id,week)
-    );
-
-    CREATE TABLE IF NOT EXISTS weekly_rewards(
-        user_id INTEGER,
-        week TEXT,
-        PRIMARY KEY(user_id,week)
-    );
-
-    CREATE TABLE IF NOT EXISTS friendships(
-        user_id INTEGER,
-        friend_id INTEGER,
-        created TEXT,
-        PRIMARY KEY(user_id,friend_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS loans(
-        user_id INTEGER PRIMARY KEY,
-        amount INTEGER,
-        due TEXT
-    );
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS tasks(
+        uid INTEGER,
+        day TEXT,
+        progress INTEGER DEFAULT 0,
+        claimed INTEGER DEFAULT 0,
+        PRIMARY KEY(uid,day)
+    )
     """)
 
     con.commit()
     con.close()
 
 
-# =====================================================
-# USER HELPERS
-# =====================================================
-
-def register(user):
-    con = db()
-    con.execute("""
-        INSERT INTO users(id,username,name,created)
-        VALUES(?,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET
-        username=excluded.username,
-        name=excluded.name
-    """, (
-        user.id,
-        user.username or "",
-        user.first_name or "Cat",
-        datetime.now().isoformat()
-    ))
-    con.commit()
-    con.close()
-
+# ================= USER FUNCTIONS =================
 
 def get_user(uid):
-    con = db()
-    result = con.execute(
-        "SELECT * FROM users WHERE id=?", (uid,)
+    con = connect()
+    user = con.execute(
+        "SELECT * FROM users WHERE uid=?",
+        (uid,)
     ).fetchone()
     con.close()
-    return result
+    return user
 
 
-def banned(uid):
-    u = get_user(uid)
-    return not u or bool(u["banned"])
+def register(uid, name):
+    con = connect()
+    con.execute("""
+        INSERT OR IGNORE INTO users(uid,name,gp,gems)
+        VALUES(?,?,?,?)
+    """, (uid, name, START_GP, START_GEMS))
 
-
-def add_coins(uid, amount):
-    con = db()
     con.execute(
-        "UPDATE users SET coins=coins+? WHERE id=?",
-        (amount, uid)
+        "UPDATE users SET name=? WHERE uid=?",
+        (name, uid)
     )
     con.commit()
     con.close()
 
 
-def add_gems(uid, amount):
-    con = db()
+def change(uid, field, amount):
+    allowed = ("gp", "gems", "points", "xp")
+    if field not in allowed:
+        return False
+
+    con = connect()
+    user = con.execute(
+        "SELECT * FROM users WHERE uid=?",
+        (uid,)
+    ).fetchone()
+
+    if not user:
+        con.close()
+        return False
+
+    if user[field] + amount < 0:
+        con.close()
+        return False
+
     con.execute(
-        "UPDATE users SET gems=gems+? WHERE id=?",
+        f"UPDATE users SET {field}={field}+? WHERE uid=?",
         (amount, uid)
     )
+
     con.commit()
     con.close()
+    return True
 
 
 def add_xp(uid, amount):
-    con = db()
-    con.execute(
-        "UPDATE users SET xp=xp+? WHERE id=?",
-        (amount, uid)
-    )
-    row = con.execute(
-        "SELECT xp,level FROM users WHERE id=?", (uid,)
+    con = connect()
+    user = con.execute(
+        "SELECT xp,level FROM users WHERE uid=?",
+        (uid,)
     ).fetchone()
 
-    new_level = 1 + row["xp"] // 200
+    if not user:
+        con.close()
+        return
 
-    if new_level > row["level"]:
-        con.execute(
-            "UPDATE users SET level=? WHERE id=?",
-            (new_level, uid)
-        )
-        con.execute(
-            "INSERT INTO inventory(user_id,item,amount) VALUES(?,?,1)",
-            (uid, "جعبه سطح")
-        )
+    xp = user["xp"] + amount
+    level = user["level"]
 
-    con.commit()
-    con.close()
-    return new_level
+    while xp >= level * 100:
+        xp -= level * 100
+        level += 1
 
-
-def add_points(uid, amount):
-    con = db()
     con.execute(
-        "UPDATE users SET points=points+? WHERE id=?",
-        (amount, uid)
+        "UPDATE users SET xp=?,level=? WHERE uid=?",
+        (xp, level, uid)
     )
     con.commit()
     con.close()
 
 
-def add_item(uid, item, amount=1):
-    con = db()
-    row = con.execute(
-        "SELECT id FROM inventory WHERE user_id=? AND item=?",
-        (uid, item)
-    ).fetchone()
-
-    if row:
-        con.execute(
-            "UPDATE inventory SET amount=amount+? WHERE id=?",
-            (amount, row["id"])
-        )
-    else:
-        con.execute(
-            "INSERT INTO inventory(user_id,item,amount) VALUES(?,?,?)",
-            (uid, item, amount)
-        )
-
-    con.commit()
-    con.close()
-
-
-def get_squad(uid):
-    con = db()
-    row = con.execute("""
-        SELECT s.* FROM squads s
-        JOIN squad_members m ON s.id=m.squad_id
-        WHERE m.user_id=?
-    """, (uid,)).fetchone()
-    con.close()
-    return row
-
-
-def is_owner(uid):
+def is_admin(uid):
     return uid == OWNER_ID
 
 
-# =====================================================
-# MENUS
-# =====================================================
+def fmt(number):
+    return f"{number:,}"
 
-def menu():
+
+# ================= MENUS =================
+
+def main_keyboard():
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton("👤 پروفایل", callback_data="profile"),
             InlineKeyboardButton("💰 کیف پول", callback_data="wallet")
         ],
         [
-            InlineKeyboardButton("🎁 گیفت‌ها", callback_data="gifts"),
-            InlineKeyboardButton("🛍 فروشگاه", callback_data="shop")
+            InlineKeyboardButton("🎁 هدایا", callback_data="gifts"),
+            InlineKeyboardButton("🛒 فروشگاه", callback_data="shop")
         ],
         [
-            InlineKeyboardButton("📈 پیشرفت", callback_data="progress"),
-            InlineKeyboardButton("🏆 لیگ", callback_data="league")
+            InlineKeyboardButton("🎮 بازی‌ها", callback_data="games"),
+            InlineKeyboardButton("🏆 رتبه‌بندی", callback_data="rank")
         ],
         [
-            InlineKeyboardButton("👥 اسکواد", callback_data="squad"),
-            InlineKeyboardButton("🎒 انبار", callback_data="inventory")
+            InlineKeyboardButton("⚔️ تیم‌ها", callback_data="teams"),
+            InlineKeyboardButton("📜 مأموریت", callback_data="tasks")
         ],
-        [
-            InlineKeyboardButton("🎁 جعبه‌های من", callback_data="boxes"),
-            InlineKeyboardButton("📜 راهنما", callback_data="help")
-        ]
     ])
 
 
+# ================= START =================
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    register(user)
-
-    if banned(user.id):
-        await update.message.reply_text("🚫 حسابت مسدود است.")
-        return
+    register(user.id, user.first_name)
 
     await update.message.reply_text(
-        f"😻 سلام {user.first_name}!\n"
-        "به دنیای CAT BOT خوش اومدی!\n\n"
-        "برای شروع از منوی زیر استفاده کن.",
-        reply_markup=menu()
+        "🐱 به CAT BOT خوش اومدی!\n\n"
+        "دنیای گربه‌ها شروع شد.\n"
+        "برای دیدن امکانات از منوی زیر استفاده کن.\n\n"
+        "راهنما: پیو راهنما",
+        reply_markup=main_keyboard()
     )
 
 
-# =====================================================
-# PROFILE / WALLET / INVENTORY
-# =====================================================
+# ================= PROFILE =================
 
-async def show_profile(message, uid):
-    u = get_user(uid)
-    text = (
-        f"👤 پروفایل {u['name']}\n\n"
-        f"🪙 GP: {u['coins']}\n"
-        f"💎 جم: {u['gems']}\n"
-        f"⭐ پوینت: {u['points']}\n"
-        f"✨ XP: {u['xp']}\n"
-        f"🏅 سطح: {u['level']}\n"
-        f"🔥 استریک: {u['streak']}\n"
-        f"🎖 لقب: {u['title'] or 'ندارد'}\n"
-        f"🏷 نشان: {u['badge'] or 'ندارد'}"
+async def profile(update, context, uid=None):
+    uid = uid or update.effective_user.id
+    user = get_user(uid)
+
+    if not user:
+        return "کاربر ثبت نشده است."
+
+    return (
+        "👤 پروفایل CAT\n\n"
+        f"نام: {user['name']}\n"
+        f"آیدی: {uid}\n"
+        f"لول: {user['level']}\n"
+        f"XP: {user['xp']}/{user['level']*100}\n"
+        f"امتیاز: {fmt(user['points'])}\n"
+        f"پیام‌ها: {user['messages']}"
     )
-    await message.reply_text(text)
 
 
-async def show_wallet(message, uid):
-    u = get_user(uid)
-    await message.reply_text(
+async def wallet(update, context, uid=None):
+    uid = uid or update.effective_user.id
+    user = get_user(uid)
+
+    if not user:
+        return "کاربر ثبت نشده است."
+
+    return (
         "💰 کیف پول CAT\n\n"
-        f"🪙 GP: {u['coins']}\n"
-        f"💎 جم: {u['gems']}\n"
-        f"⭐ پوینت: {u['points']}"
+        f"🪙 GP: {fmt(user['gp'])}\n"
+        f"💎 جم: {fmt(user['gems'])}\n"
+        f"⭐ امتیاز: {fmt(user['points'])}"
     )
 
 
-async def show_inventory(message, uid):
-    con = db()
-    rows = con.execute(
-        "SELECT item,amount FROM inventory WHERE user_id=?",
-        (uid,)
-    ).fetchall()
-    con.close()
+# ================= GIFTS =================
 
-    text = "🎒 انبار تو\n\n"
-    if not rows:
-        text += "انبار خالی است."
-    else:
-        for r in rows:
-            text += f"• {r['item']} × {r['amount']}\n"
-
-    await message.reply_text(text)
+GIFT_ITEMS = {
+    "cat": ("🐱 گربه", 100, 5),
+    "rose": ("🌹 گل", 50, 2),
+    "cake": ("🎂 کیک", 200, 10),
+    "star": ("⭐ ستاره", 300, 15),
+    "diamond": ("💎 الماس", 1000, 50),
+    "crown": ("👑 تاج", 2000, 100),
+    "heart": ("💗 قلب", 150, 8),
+}
 
 
-# =====================================================
-# GIFTS
-# =====================================================
-
-async def send_gift(update, context, args):
-    msg = update.effective_message
-    sender = update.effective_user
+async def gift(update, context, args):
+    msg = update.message
+    sender = msg.from_user
 
     if not msg.reply_to_message:
-        await msg.reply_text("برای ارسال گیفت باید روی پیام گیرنده ریپلای کنی.")
-        return
-
-    if not args:
-        await msg.reply_text("مثال: ریپلای کن و بنویس کت cat")
-        return
-
-    key = args[0].lower()
-    if key not in GIFTS:
-        await msg.reply_text("گیفت پیدا نشد. cat / cute / gold / royal / diamond")
+        await msg.reply_text(
+            "برای هدیه دادن باید روی پیام شخص ریپلای کنی.\n"
+            "مثال: پیو هدیه cat"
+        )
         return
 
     receiver = msg.reply_to_message.from_user
 
     if receiver.is_bot or receiver.id == sender.id:
-        await msg.reply_text("این گیرنده مجاز نیست.")
+        await msg.reply_text("نمی‌تونی به خودت یا ربات هدیه بدی!")
         return
 
-    register(receiver)
-    name, price, points = GIFTS[key]
-
-    con = db()
-    try:
-        con.execute("BEGIN IMMEDIATE")
-        row = con.execute(
-            "SELECT coins FROM users WHERE id=?", (sender.id,)
-        ).fetchone()
-
-        if row["coins"] < price:
-            con.rollback()
-            await msg.reply_text("❌ سکه کافی نداری.")
-            return
-
-        con.execute(
-            "UPDATE users SET coins=coins-? WHERE id=?",
-            (price, sender.id)
+    if not args or args[0] not in GIFT_ITEMS:
+        await msg.reply_text(
+            "هدیه‌های موجود:\n" +
+            "\n".join(
+                f"{key}: {value[0]} | {value[1]} GP"
+                for key, value in GIFT_ITEMS.items()
+            )
         )
-        con.execute(
-            "UPDATE users SET points=points+? WHERE id=?",
-            (points, receiver.id)
-        )
-        con.execute("""
-            INSERT INTO gifts(sender,receiver,gift,points,created)
-            VALUES(?,?,?,?,?)
-        """, (
-            sender.id, receiver.id, key, points,
-            datetime.now().isoformat()
-        ))
-        con.commit()
-    except Exception:
+        return
+
+    key = args[0]
+    name, price, points = GIFT_ITEMS[key]
+
+    register(sender.id, sender.first_name)
+    register(receiver.id, receiver.first_name)
+
+    con = connect()
+    cur = con.cursor()
+
+    cur.execute(
+        "UPDATE users SET gp=gp-? WHERE uid=? AND gp>=?",
+        (price, sender.id, price)
+    )
+
+    if cur.rowcount == 0:
         con.rollback()
-        log.exception("gift transaction")
-        await msg.reply_text("ارسال گیفت انجام نشد.")
-        return
-    finally:
         con.close()
+        await msg.reply_text("موجودی GP کافی نیست!")
+        return
 
-    add_xp(sender.id, 5)
-    add_xp(receiver.id, 5)
+    cur.execute("""
+        UPDATE users SET points=points+?,gp=gp+?
+        WHERE uid=?
+    """, (points, price, receiver.id))
+
+    cur.execute("""
+        INSERT INTO gifts(sender,receiver,gift,created)
+        VALUES(?,?,?,?)
+    """, (sender.id, receiver.id, key, datetime.now().isoformat()))
+
+    con.commit()
+    con.close()
 
     await msg.reply_text(
-        f"🎁 {name} برای {receiver.first_name} ارسال شد!\n"
-        f"⭐ گیرنده +{points} پوینت گرفت."
+        f"🎁 هدیه ارسال شد!\n\n"
+        f"{name}\n"
+        f"فرستنده: {sender.first_name}\n"
+        f"گیرنده: {receiver.first_name}\n"
+        f"⭐ امتیاز دریافتی: {points}"
     )
 
-    try:
-        await context.bot.send_message(
-            receiver.id,
-            f"🎉 یک گیفت از {sender.first_name} گرفتی!\n"
-            f"{name}\n⭐ +{points} پوینت"
-        )
-    except Exception:
-        pass
+
+# ================= DAILY =================
+
+async def daily(update, context):
+    uid = update.effective_user.id
+    user = get_user(uid)
+    today = datetime.now().date().isoformat()
+
+    if user["daily"] == today:
+        await update.message.reply_text("⏳ امروز جایزه روزانه‌ات رو گرفتی.")
+        return
+
+    yesterday = (
+        datetime.now().date() - timedelta(days=1)
+    ).isoformat()
+
+    streak = user["streak"] + 1 if user["daily"] == yesterday else 1
+    reward = min(200 + streak * 25, 1000)
+
+    con = connect()
+    con.execute("""
+        UPDATE users
+        SET gp=gp+?,daily=?,streak=?
+        WHERE uid=?
+    """, (reward, today, streak, uid))
+    con.commit()
+    con.close()
+
+    await update.message.reply_text(
+        f"🎁 جایزه روزانه دریافت شد!\n"
+        f"🪙 {reward} GP\n"
+        f"🔥 استریک: {streak}"
+    )
 
 
-# =====================================================
-# DAILY / TASKS / PROGRESS
-# =====================================================
+# ================= SHOP =================
 
-async def checkin(message, uid):
-    today = date.today()
-    yesterday = today - timedelta(days=1)
+SHOP = {
+    "box": ("🎁 جعبه معمولی", 500),
+    "goldbox": ("✨ جعبه طلایی", 1500),
+    "potion": ("🧪 معجون XP", 300),
+    "badge": ("🏅 نشان ویژه", 2000),
+}
 
-    con = db()
-    u = con.execute(
-        "SELECT streak,last_daily FROM users WHERE id=?",
-        (uid,)
-    ).fetchone()
 
-    if u["last_daily"] == today.isoformat():
+async def shop(update, context):
+    text = "🛒 فروشگاه CAT\n\n"
+
+    for key, (name, price) in SHOP.items():
+        text += f"{name}\nقیمت: {price} GP\nدستور: پیو خرید {key}\n\n"
+
+    await update.message.reply_text(text)
+
+
+async def buy(update, context, args):
+    if not args or args[0] not in SHOP:
+        await update.message.reply_text("محصول مورد نظر پیدا نشد.")
+        return
+
+    key = args[0]
+    name, price = SHOP[key]
+    uid = update.effective_user.id
+
+    con = connect()
+    cur = con.cursor()
+
+    cur.execute(
+        "UPDATE users SET gp=gp-? WHERE uid=? AND gp>=?",
+        (price, uid, price)
+    )
+
+    if cur.rowcount == 0:
+        con.rollback()
         con.close()
-        await message.reply_text("⏳ امروز چک‌این کردی.")
+        await update.message.reply_text("موجودی کافی نیست.")
         return
 
-    streak = u["streak"] + 1 if u["last_daily"] == yesterday.isoformat() else 1
-    reward = 100 + min(streak, 14) * 10
-
-    con.execute("""
-        UPDATE users SET streak=?,last_daily=?,coins=coins+?
-        WHERE id=?
-    """, (streak, today.isoformat(), reward, uid))
-
-    if streak == 14:
+    if key == "potion":
         con.execute(
-            "INSERT INTO inventory(user_id,item,amount) VALUES(?,?,1)",
-            (uid, "جعبه ویژه")
+            "UPDATE users SET xp=xp+50 WHERE uid=?",
+            (uid,)
         )
+    else:
+        con.execute("""
+            INSERT INTO inventory(uid,item,amount)
+            VALUES(?,?,1)
+            ON CONFLICT(uid,item)
+            DO UPDATE SET amount=amount+1
+        """, (uid, key))
 
     con.commit()
     con.close()
 
-    add_xp(uid, 20)
+    if key == "potion":
+        add_xp(uid, 50)
 
-    await message.reply_text(
-        f"🎉 چک‌این موفق!\n"
-        f"🔥 استریک: {streak}\n"
-        f"🪙 جایزه: {reward} GP\n"
-        + ("🎁 جایزه ویژه روز ۱۴ دریافت کردی!" if streak == 14 else "")
+    await update.message.reply_text(
+        f"✅ خرید موفق!\n{name}"
     )
 
 
-def ensure_tasks(uid):
-    today = date.today().isoformat()
-    con = db()
-    tasks = [
-        ("ارسال گیفت", 1, 50),
-        ("ارسال پیام در گروه", 5, 40),
-        ("جمع‌آوری XP", 50, 60),
+async def inventory(update, context):
+    uid = update.effective_user.id
+    con = connect()
+
+    rows = con.execute(
+        "SELECT item,amount FROM inventory WHERE uid=?",
+        (uid,)
+    ).fetchall()
+
+    con.close()
+
+    if not rows:
+        await update.message.reply_text("🎒 کیف وسایلت خالیه.")
+        return
+
+    result = "🎒 کیف وسایل\n\n"
+
+    for row in rows:
+        result += f"{row['item']}: {row['amount']}\n"
+
+    await update.message.reply_text(result)
+
+
+# ================= BOXES =================
+
+async def open_box(update, context, args):
+    uid = update.effective_user.id
+    key = args[0] if args else "box"
+
+    if key not in ("box", "goldbox"):
+        await update.message.reply_text("نوع جعبه نامعتبر است.")
+        return
+
+    con = connect()
+    cur = con.cursor()
+
+    cur.execute("""
+        UPDATE inventory SET amount=amount-1
+        WHERE uid=? AND item=? AND amount>0
+    """, (uid, key))
+
+    if cur.rowcount == 0:
+        con.rollback()
+        con.close()
+        await update.message.reply_text("این جعبه رو نداری!")
+        return
+
+    reward = random.randint(100, 600) if key == "box" else random.randint(500, 2000)
+
+    con.execute(
+        "UPDATE users SET gp=gp+? WHERE uid=?",
+        (reward, uid)
+    )
+
+    con.commit()
+    con.close()
+
+    await update.message.reply_text(
+        f"🎉 جعبه باز شد!\n🪙 جایزه: {reward} GP"
+    )
+
+
+# ================= GAMES =================
+
+async def magic(update, context, args):
+    answers = [
+        "قطعاً بله! ✨",
+        "احتمالش زیاده.",
+        "فعلاً نه!",
+        "دوباره امتحان کن.",
+        "نشونه‌ها مثبت هستند.",
+        "شاید!",
+        "بهتره کمی صبر کنی."
     ]
-    for name, target, reward in tasks:
-        con.execute("""
-            INSERT OR IGNORE INTO tasks
-            (user_id,task_date,task_name,target,reward)
-            VALUES(?,?,?,?,?)
-        """, (uid, today, name, target, reward))
-    con.commit()
-    con.close()
 
-
-async def show_tasks(message, uid):
-    ensure_tasks(uid)
-    today = date.today().isoformat()
-
-    con = db()
-    rows = con.execute("""
-        SELECT * FROM tasks WHERE user_id=? AND task_date=?
-    """, (uid, today)).fetchall()
-    con.close()
-
-    text = "📋 مأموریت‌های امروز\n\n"
-    for r in rows:
-        status = "✅ دریافت شد" if r["claimed"] else (
-            "🎁 آماده دریافت" if r["progress"] >= r["target"] else "⏳ در حال انجام"
-        )
-        text += (
-            f"• {r['task_name']}\n"
-            f"پیشرفت: {r['progress']}/{r['target']}\n"
-            f"جایزه: {r['reward']} GP\n{status}\n\n"
-        )
-
-    text += "برای دریافت مأموریت تکمیل‌شده: کت دریافت تسک"
-    await message.reply_text(text)
-
-
-async def claim_task(message, uid):
-    today = date.today().isoformat()
-    ensure_tasks(uid)
-
-    con = db()
-    rows = con.execute("""
-        SELECT * FROM tasks
-        WHERE user_id=? AND task_date=? AND claimed=0
-        AND progress>=target
-    """, (uid, today)).fetchall()
-
-    total = sum(r["reward"] for r in rows)
-
-    if total:
-        con.execute("""
-            UPDATE tasks SET claimed=1
-            WHERE user_id=? AND task_date=? AND claimed=0
-            AND progress>=target
-        """, (uid, today))
-        con.execute(
-            "UPDATE users SET coins=coins+? WHERE id=?",
-            (total, uid)
-        )
-
-    con.commit()
-    con.close()
-
-    await message.reply_text(
-        f"🎉 {total} GP جایزه گرفتی!" if total else "فعلاً مأموریت تکمیل‌شده‌ای نداری."
+    await update.message.reply_text(
+        "🔮 " + random.choice(answers)
     )
 
 
-# =====================================================
-# LEAGUE
-# =====================================================
-
-def current_week():
-    today = date.today()
-    return f"{today.isocalendar().year}-{today.isocalendar().week}"
+async def coin(update, context):
+    result = random.choice(["🪙 شیر", "🪙 خط"])
+    await update.message.reply_text(result)
 
 
-def league_add(uid, score):
-    week = current_week()
-    con = db()
+async def dice(update, context, args):
+    sides = 6
+
+    if args and args[0].isdigit():
+        sides = max(2, min(int(args[0]), 100))
+
+    result = random.randint(1, sides)
+
+    await update.message.reply_text(
+        f"🎲 عدد تاس: {result} از {sides}"
+    )
+
+
+async def choice(update, context, args):
+    if len(args) < 2:
+        await update.message.reply_text(
+            "مثال: پیو انتخاب پیتزا برگر"
+        )
+        return
+
+    await update.message.reply_text(
+        "🤔 انتخاب من:\n" + random.choice(args)
+    )
+
+
+async def ship(update, context):
+    if not update.message.reply_to_message:
+        await update.message.reply_text(
+            "برای شیپ کردن روی پیام شخص ریپلای کن."
+        )
+        return
+
+    a = update.effective_user.first_name
+    b = update.message.reply_to_message.from_user.first_name
+    percent = random.randint(0, 100)
+
+    await update.message.reply_text(
+        f"💗 {a} + {b}\n"
+        f"میزان هماهنگی تفننی: {percent}%"
+    )
+
+
+# ================= LEADERBOARD =================
+
+async def rank(update, context):
+    con = connect()
+    rows = con.execute("""
+        SELECT name,points,level
+        FROM users
+        ORDER BY points DESC
+        LIMIT 10
+    """).fetchall()
+    con.close()
+
+    text = "🏆 برترین گربه‌ها\n\n"
+
+    for i, row in enumerate(rows, 1):
+        text += (
+            f"{i}. {row['name']}\n"
+            f"⭐ {row['points']} | لول {row['level']}\n\n"
+        )
+
+    await update.message.reply_text(text)
+
+
+# ================= TASKS =================
+
+async def tasks(update, context):
+    uid = update.effective_user.id
+    today = datetime.now().date().isoformat()
+
+    con = connect()
+
     con.execute("""
-        INSERT INTO league(user_id,week,score)
-        VALUES(?,?,?)
-        ON CONFLICT(user_id,week)
-        DO UPDATE SET score=score+excluded.score
-    """, (uid, week, score))
+        INSERT OR IGNORE INTO tasks(uid,day)
+        VALUES(?,?)
+    """, (uid, today))
+
+    row = con.execute("""
+        SELECT * FROM tasks WHERE uid=? AND day=?
+    """, (uid, today)).fetchone()
+
     con.commit()
     con.close()
 
+    await update.message.reply_text(
+        "📜 مأموریت روزانه\n\n"
+        f"💬 ارسال پیام: {row['progress']}/20\n"
+        f"جایزه: 300 GP\n"
+        "دستور دریافت: پیو جایزه ماموریت"
+    )
 
-async def show_league(message, uid):
-    week = current_week()
-    con = db()
 
-    rows = con.execute("""
-        SELECT l.*,u.name FROM league l
-        JOIN users u ON u.id=l.user_id
-        WHERE week=? ORDER BY score DESC LIMIT 10
-    """, (week,)).fetchall()
+async def claim_task(update, context):
+    uid = update.effective_user.id
+    today = datetime.now().date().isoformat()
 
-    mine = con.execute(
-        "SELECT score,division FROM league WHERE user_id=? AND week=?",
-        (uid, week)
-    ).fetchone()
+    con = connect()
+    cur = con.cursor()
 
+    row = cur.execute("""
+        SELECT * FROM tasks WHERE uid=? AND day=?
+    """, (uid, today)).fetchone()
+
+    if not row or row["progress"] < 20 or row["claimed"]:
+        con.close()
+        await update.message.reply_text(
+            "❌ مأموریت هنوز کامل نشده یا جایزه قبلاً گرفته شده."
+        )
+        return
+
+    cur.execute(
+        "UPDATE tasks SET claimed=1 WHERE uid=? AND day=?",
+        (uid, today)
+    )
+    cur.execute(
+        "UPDATE users SET gp=gp+300 WHERE uid=?",
+        (uid,)
+    )
+
+    con.commit()
     con.close()
 
-    text = "🏆 لیگ هفتگی CAT\n\n"
-    text += f"امتیاز تو: {mine['score'] if mine else 0}\n"
-    text += f"دسته: {mine['division'] if mine else 'برنز'}\n\n"
-
-    for i, r in enumerate(rows, 1):
-        text += f"{i}. {r['name']} — {r['score']} امتیاز\n"
-
-    await message.reply_text(text)
+    await update.message.reply_text("🎉 300 GP دریافت کردی!")
 
 
-# =====================================================
-# SQUADS
-# =====================================================
+# ================= SQUADS =================
 
-async def create_squad(message, uid, name):
+def get_squad(uid):
+    con = connect()
+
+    row = con.execute("""
+        SELECT s.*,m.role
+        FROM squad_members m
+        JOIN squads s ON s.id=m.squad
+        WHERE m.uid=?
+    """, (uid,)).fetchone()
+
+    con.close()
+    return row
+
+
+async def create_squad(update, context, args):
+    uid = update.effective_user.id
+
+    if not args:
+        await update.message.reply_text(
+            "مثال: پیو ساخت تیم گربه‌های تاریک"
+        )
+        return
+
     if get_squad(uid):
-        await message.reply_text("قبلاً عضو یک اسکواد هستی.")
+        await update.message.reply_text("تو عضو یک تیم هستی.")
         return
 
-    name = name.strip()[:30]
-    if len(name) < 2:
-        await message.reply_text("اسم اسکواد حداقل دو حرف باشد.")
-        return
+    name = " ".join(args)
 
-    con = db()
+    con = connect()
     try:
-        cur = con.execute(
+        cur = con.cursor()
+        cur.execute(
             "INSERT INTO squads(name,leader) VALUES(?,?)",
             (name, uid)
         )
         sid = cur.lastrowid
-        con.execute("""
-            INSERT INTO squad_members(squad_id,user_id,role,joined)
-            VALUES(?,?,?,?)
-        """, (sid, uid, "رهبر", datetime.now().isoformat()))
+
+        cur.execute("""
+            INSERT INTO squad_members(uid,squad,role)
+            VALUES(?,?,'leader')
+        """, (uid, sid))
+
         con.commit()
-        await message.reply_text(f"👥 اسکواد «{name}» ساخته شد!")
+        await update.message.reply_text(
+            f"⚔️ تیم {name} ساخته شد!"
+        )
     except sqlite3.IntegrityError:
-        await message.reply_text("این اسم قبلاً استفاده شده.")
+        con.rollback()
+        await update.message.reply_text("این نام قبلاً استفاده شده.")
     finally:
         con.close()
 
 
-async def squad_info(message, uid):
-    s = get_squad(uid)
-    if not s:
-        await message.reply_text("هنوز عضو اسکوادی نیستی.")
+async def squad_info(update, context):
+    uid = update.effective_user.id
+    squad = get_squad(uid)
+
+    if not squad:
+        await update.message.reply_text("عضو هیچ تیمی نیستی.")
         return
 
-    con = db()
-    members = con.execute("""
-        SELECT u.name,m.role FROM squad_members m
-        JOIN users u ON u.id=m.user_id
-        WHERE m.squad_id=?
-    """, (s["id"],)).fetchall()
+    con = connect()
+    members = con.execute(
+        "SELECT COUNT(*) AS n FROM squad_members WHERE squad=?",
+        (squad["id"],)
+    ).fetchone()["n"]
     con.close()
 
-    text = (
-        f"{s['banner']} اسکواد {s['name']}\n"
-        f"🏅 سطح: {s['level']}\n"
-        f"🏦 صندوق: {s['treasury']} GP\n"
-        f"⛏ GP آماده برداشت: {s['mine_balance']}\n\n"
-        "اعضا:\n"
-    )
-    for m in members:
-        text += f"• {m['name']} — {m['role']}\n"
-
-    await message.reply_text(text)
-
-
-async def squad_invite(message, uid):
-    s = get_squad(uid)
-    target_msg = message.reply_to_message
-
-    if not s or not target_msg:
-        await message.reply_text("باید روی پیام فرد موردنظر ریپلای کنی و عضو اسکواد باشی.")
-        return
-
-    if s["leader"] != uid:
-        await message.reply_text("فقط رهبر می‌تواند عضو دعوت کند.")
-        return
-
-    target = target_msg.from_user
-    register(target)
-
-    if get_squad(target.id):
-        await message.reply_text("این کاربر عضو اسکواد دیگری است.")
-        return
-
-    kb = InlineKeyboardMarkup([[
-        InlineKeyboardButton(
-            "✅ قبول دعوت",
-            callback_data=f"join:{s['id']}:{target.id}"
-        )
-    ]])
-
-    await message.reply_text(
-        f"👥 {target.first_name} برای عضویت در {s['name']} دعوت شد.",
-        reply_markup=kb
+    await update.message.reply_text(
+        f"⚔️ تیم: {squad['name']}\n"
+        f"👥 اعضا: {members}\n"
+        f"🏦 خزانه: {squad['treasury']} GP\n"
+        f"نقش تو: {squad['role']}"
     )
 
 
-async def squad_deposit(message, uid, amount):
-    s = get_squad(uid)
-    if not s:
-        await message.reply_text("عضو اسکواد نیستی.")
-        return
+async def squad_join(update, context, args):
+    uid = update.effective_user.id
 
-    u = get_user(uid)
-    if amount is None:
-        await message.reply_text(f"🏦 موجودی صندوق: {s['treasury']} GP")
-        return
-
-    if amount <= 0 or u["coins"] < amount:
-        await message.reply_text("مقدار نامعتبر یا موجودی ناکافی.")
-        return
-
-    con = db()
-    try:
-        con.execute("BEGIN IMMEDIATE")
-        con.execute("UPDATE users SET coins=coins-? WHERE id=?", (amount, uid))
-        con.execute("UPDATE squads SET treasury=treasury+? WHERE id=?", (amount, s["id"]))
-        con.execute("""
-            INSERT INTO squad_log(squad_id,user_id,action,amount,created)
-            VALUES(?,?,?,?,?)
-        """, (s["id"], uid, "واریز", amount, datetime.now().isoformat()))
-        con.commit()
-    except Exception:
-        con.rollback()
-        await message.reply_text("تراکنش انجام نشد.")
-        return
-    finally:
-        con.close()
-
-    await message.reply_text(f"✅ {amount} GP به صندوق واریز شد.")
-
-
-async def squad_withdraw(message, uid):
-    s = get_squad(uid)
-    if not s:
-        await message.reply_text("عضو اسکواد نیستی.")
-        return
-
-    con = db()
-    row = con.execute(
-        "SELECT role FROM squad_members WHERE squad_id=? AND user_id=?",
-        (s["id"], uid)
-    ).fetchone()
-
-    if row["role"] not in ("رهبر", "خزانه‌دار"):
-        con.close()
-        await message.reply_text("اجازه برداشت نداری.")
-        return
-
-    con.execute("BEGIN IMMEDIATE")
-    fresh = con.execute(
-        "SELECT treasury FROM squads WHERE id=?", (s["id"],)
-    ).fetchone()
-
-    amount = fresh["treasury"]
-    con.execute("UPDATE squads SET treasury=0 WHERE id=?", (s["id"],))
-    con.execute("UPDATE users SET coins=coins+? WHERE id=?", (amount, uid))
-    con.commit()
-    con.close()
-
-    await message.reply_text(f"🏦 {amount} GP برداشت شد.")
-
-
-async def squad_mine(message, uid):
-    s = get_squad(uid)
-    if not s:
-        await message.reply_text("عضو اسکواد نیستی.")
-        return
-
-    con = db()
-    row = con.execute(
-        "SELECT last_mine,mine_balance FROM squads WHERE id=?",
-        (s["id"],)
-    ).fetchone()
-
-    now = datetime.now()
-    last = datetime.fromisoformat(row["last_mine"]) if row["last_mine"] else now - timedelta(minutes=10)
-    periods = min(int((now-last).total_seconds() // 600), 100)
-
-    if periods <= 0:
-        con.close()
-        await message.reply_text(
-            f"⛏ هنوز GP جدید آماده نیست.\nموجودی استخراج‌شده: {row['mine_balance']}"
+    if not args or not args[0].isdigit():
+        await update.message.reply_text(
+            "مثال: پیو عضویت 1"
         )
         return
 
-    produced = periods * 10
+    if get_squad(uid):
+        await update.message.reply_text("تو از قبل عضو تیمی.")
+        return
+
+    sid = int(args[0])
+    con = connect()
+
+    squad = con.execute(
+        "SELECT * FROM squads WHERE id=?",
+        (sid,)
+    ).fetchone()
+
+    if not squad:
+        con.close()
+        await update.message.reply_text("تیم پیدا نشد.")
+        return
+
     con.execute("""
-        UPDATE squads SET mine_balance=mine_balance+?,
-        last_mine=? WHERE id=?
-    """, (produced, now.isoformat(), s["id"]))
-    con.commit()
-    con.close()
-
-    await message.reply_text(
-        f"⛏ معدن اسکواد {produced} GP تولید کرد.\n"
-        "برای برداشت بنویس: کت استخراج"
-    )
-
-
-async def squad_collect(message, uid):
-    s = get_squad(uid)
-    if not s:
-        await message.reply_text("عضو اسکواد نیستی.")
-        return
-
-    con = db()
-    con.execute("BEGIN IMMEDIATE")
-    row = con.execute(
-        "SELECT mine_balance FROM squads WHERE id=?", (s["id"],)
-    ).fetchone()
-    amount = row["mine_balance"]
-
-    if amount <= 0:
-        con.rollback()
-        con.close()
-        await message.reply_text("معدن هنوز چیزی تولید نکرده.")
-        return
-
-    con.execute(
-        "UPDATE squads SET mine_balance=0,treasury=treasury+? WHERE id=?",
-        (amount, s["id"])
-    )
-    con.commit()
-    con.close()
-
-    await message.reply_text(f"⛏ {amount} GP به صندوق اسکواد اضافه شد.")
-
-
-# =====================================================
-# BOSS - FANTASY COOPERATIVE EVENT
-# =====================================================
-
-async def boss_start(message):
-    if message.chat.type == ChatType.PRIVATE:
-        await message.reply_text("باس گروهی فقط در گروه فعال می‌شود.")
-        return
-
-    con = db()
-    row = con.execute(
-        "SELECT * FROM bosses WHERE chat_id=? AND active=1",
-        (message.chat_id,)
-    ).fetchone()
-
-    if row:
-        con.close()
-        await message.reply_text("یک باس در این گروه فعال است.")
-        return
-
-    hp = 1000
-    con.execute("""
-        INSERT OR REPLACE INTO bosses
-        (chat_id,name,hp,max_hp,active)
-        VALUES(?,?,?,?,1)
-    """, (message.chat_id, "Shadow Cat", hp, hp))
-    con.commit()
-    con.close()
-
-    await message.reply_text(
-        "🌑 Shadow Boss ظاهر شد!\n"
-        "برای شرکت در چالش بنویس: کت ضربه"
-    )
-
-
-async def boss_hit(message, uid):
-    con = db()
-    boss = con.execute(
-        "SELECT * FROM bosses WHERE chat_id=? AND active=1",
-        (message.chat_id,)
-    ).fetchone()
-
-    if not boss:
-        con.close()
-        await message.reply_text("باسی در این گروه فعال نیست.")
-        return
-
-    damage = random.randint(20, 60)
-    hp = max(0, boss["hp"] - damage)
-
-    con.execute(
-        "UPDATE bosses SET hp=?,last_hit=? WHERE chat_id=?",
-        (hp, uid, message.chat_id)
-    )
-    con.execute("""
-        INSERT INTO boss_damage(chat_id,user_id,damage)
-        VALUES(?,?,?)
-        ON CONFLICT(chat_id,user_id)
-        DO UPDATE SET damage=damage+excluded.damage
-    """, (message.chat_id, uid, damage))
-
-    if hp == 0:
-        con.execute(
-            "UPDATE bosses SET active=0,winner=? WHERE chat_id=?",
-            (uid, message.chat_id)
-        )
-        con.execute(
-            "UPDATE users SET coins=coins+300,xp=xp+100 WHERE id=?",
-            (uid,)
-        )
-        con.commit()
-        con.close()
-        await message.reply_text(
-            f"🌑 باس شکست خورد!\n"
-            f"آخرین ضربه از {message.from_user.first_name}\n"
-            "🎁 +300 GP و +100 XP"
-        )
-        return
+        INSERT INTO squad_members(uid,squad)
+        VALUES(?,?)
+    """, (uid, sid))
 
     con.commit()
     con.close()
 
-    league_add(uid, 5)
-    await message.reply_text(
-        f"✨ {message.from_user.first_name} به باس {damage} امتیاز آسیب فانتزی زد!\n"
-        f"❤️ انرژی باس: {hp}/{boss['max_hp']}"
+    await update.message.reply_text(
+        f"✅ به تیم {squad['name']} پیوستی."
     )
 
 
-async def boss_status(message):
-    con = db()
-    boss = con.execute(
-        "SELECT * FROM bosses WHERE chat_id=? AND active=1",
-        (message.chat_id,)
-    ).fetchone()
-    con.close()
-
-    if not boss:
-        await message.reply_text("فعلاً باس فعالی وجود ندارد.")
-        return
-
-    await message.reply_text(
-        f"🌑 {boss['name']}\n"
-        f"❤️ انرژی: {boss['hp']}/{boss['max_hp']}"
-    )
-
-
-# =====================================================
-# ENTERTAINMENT
-# =====================================================
-
-async def magic(message, question):
-    answers = [
-        "حتماً! ✨", "احتمالش زیاده 😺",
-        "فعلاً نه 🙀", "بعداً دوباره بپرس!",
-        "نشونه‌ها مثبتن 🌟", "نمی‌تونم پیش‌بینی کنم!"
-    ]
-    await message.reply_text(
-        f"🎱 سؤال: {question}\n\n🔮 جواب: {random.choice(answers)}"
-    )
-
-
-async def coinflip(message):
-    await message.reply_text(
-        random.choice(["🪙 شیر!", "🪙 خط!"])
-    )
-
-
-async def dice(message, sides=6):
-    sides = max(2, min(sides, 100))
-    result = random.randint(1, sides)
-    await message.reply_text(f"🎲 تاس {sides} وجهی: {result}")
-
-
-async def choose(message, choices):
-    if len(choices) < 2:
-        await message.reply_text("حداقل دو گزینه وارد کن.")
-        return
-    await message.reply_text(f"🎯 انتخاب من: {random.choice(choices)}")
-
-
-async def ship(message, names):
-    if len(names) < 2:
-        await message.reply_text("دو اسم وارد کن.")
-        return
-
-    seed = hashlib.sha256(
-        ("|".join(sorted(names[:2])) + date.today().isoformat()).encode()
-    ).hexdigest()
-    percent = int(seed[:8], 16) % 101
-
-    text = f"💘 سازگاری {names[0]} و {names[1]}: {percent}%"
-
-    if percent > 50:
-        text += "\n💗 سازگاری خوب!"
-    else:
-        text += "\n😹 شاید فقط دوست باشید!"
-
-    await message.reply_text(text + "\nاین نتیجه فقط برای سرگرمی است.")
-
-
-async def random_member(message, question):
-    if message.chat.type == ChatType.PRIVATE:
-        await message.reply_text("این دستور در گروه کار می‌کند.")
-        return
-
-    con = db()
-    rows = con.execute("""
-        SELECT id,name FROM users
-    """).fetchall()
+async def squad_list(update, context):
+    con = connect()
+    rows = con.execute(
+        "SELECT id,name FROM squads ORDER BY id DESC LIMIT 20"
+    ).fetchall()
     con.close()
 
     if not rows:
-        await message.reply_text("هنوز بازیکنی ثبت نشده.")
+        await update.message.reply_text("هنوز تیمی ساخته نشده.")
         return
 
-    member = random.choice(rows)
-    await message.reply_text(
-        f"👤 برای سؤال «{question}» انتخاب شد:\n{member['name']}"
+    text = "⚔️ فهرست تیم‌ها\n\n"
+
+    for row in rows:
+        text += f"#{row['id']} | {row['name']}\n"
+
+    await update.message.reply_text(text)
+
+
+async def squad_deposit(update, context, args):
+    uid = update.effective_user.id
+    squad = get_squad(uid)
+
+    if not squad:
+        await update.message.reply_text("عضو تیم نیستی.")
+        return
+
+    if not args or not args[0].isdigit():
+        await update.message.reply_text("مثال: پیو واریز 100")
+        return
+
+    amount = int(args[0])
+
+    if amount <= 0 or amount > 1000000:
+        await update.message.reply_text("مقدار نامعتبر است.")
+        return
+
+    con = connect()
+    cur = con.cursor()
+
+    cur.execute(
+        "UPDATE users SET gp=gp-? WHERE uid=? AND gp>=?",
+        (amount, uid, amount)
     )
 
-
-async def make_poll(message, raw):
-    parts = [x.strip() for x in raw.split("|")]
-
-    if len(parts) < 3:
-        await message.reply_text(
-            "مثال:\nکت نظرسنجی غذای موردعلاقه | پیتزا | برگر"
-        )
-        return
-
-    question = parts[0]
-    options = parts[1:11]
-
-    if len(options) < 2:
-        await message.reply_text("حداقل دو گزینه لازم است.")
-        return
-
-    kb = []
-    for i, option in enumerate(options):
-        kb.append([
-            InlineKeyboardButton(
-                f"▫️ {option}",
-                callback_data=f"vote:{i}"
-            )
-        ])
-
-    await message.reply_text(
-        f"📊 {question}",
-        reply_markup=InlineKeyboardMarkup(kb)
-    )
-
-
-async def quote(message):
-    if not message.reply_to_message:
-        await message.reply_text("برای نقل‌قول روی پیام ریپلای کن.")
-        return
-
-    source = message.reply_to_message
-    content = source.text or source.caption or "پیام رسانه‌ای"
-    content = content[:1000]
-
-    await message.reply_text(
-        f"💬 نقل‌قول از {source.from_user.first_name}:\n\n"
-        f"«{content}»"
-    )
-
-
-async def fonts(message, text):
-    result = (
-        f"1) {text}\n"
-        f"2) {text.translate(FONT_MAP['bold'])}\n"
-        f"3) {text.translate(FONT_MAP['italic'])}\n"
-        f"4) 『{text}』\n"
-        f"5) 【{text}】\n"
-        f"6) ✦ {text} ✦\n"
-        f"7) ♡ {text} ♡\n"
-        f"8) ꧁ {text} ꧂\n"
-        f"9) ★彡 {text} 彡★\n"
-        f"10) 〈{text}〉"
-    )
-    await message.reply_text(result)
-
-
-# =====================================================
-# GEMS / BOXES / CODES
-# =====================================================
-
-async def convert_gems(message, uid, amount):
-    if amount <= 0:
-        await message.reply_text("مقدار باید مثبت باشد.")
-        return
-
-    con = db()
-    try:
-        con.execute("BEGIN IMMEDIATE")
-        u = con.execute(
-            "SELECT gems FROM users WHERE id=?", (uid,)
-        ).fetchone()
-
-        if not u or u["gems"] < amount:
-            con.rollback()
-            await message.reply_text("جم کافی نداری.")
-            return
-
-        con.execute(
-            "UPDATE users SET gems=gems-?,coins=coins+? WHERE id=?",
-            (amount, amount * 100, uid)
-        )
-        con.commit()
-    finally:
+    if cur.rowcount == 0:
+        con.rollback()
         con.close()
-
-    await message.reply_text(f"💎 {amount} جم به {amount*100} GP تبدیل شد.")
-
-
-async def show_gems(message, uid):
-    u = get_user(uid)
-    await message.reply_text(f"💎 موجودی جم: {u['gems']}")
-
-
-async def buy_box(message, uid):
-    cost = 2
-    con = db()
-    try:
-        con.execute("BEGIN IMMEDIATE")
-        u = con.execute(
-            "SELECT gems FROM users WHERE id=?", (uid,)
-        ).fetchone()
-
-        if u["gems"] < cost:
-            con.rollback()
-            await message.reply_text("برای جعبه به ۲ جم نیاز داری.")
-            return
-
-        con.execute(
-            "UPDATE users SET gems=gems-? WHERE id=?",
-            (cost, uid)
-        )
-        con.execute(
-            "INSERT INTO inventory(user_id,item,amount) VALUES(?,?,1)",
-            (uid, "جعبه معمولی")
-        )
-        con.commit()
-    finally:
-        con.close()
-
-    await message.reply_text("🎁 یک جعبه معمولی خریدی!")
-
-
-async def open_boxes(message, uid):
-    con = db()
-    row = con.execute("""
-        SELECT id FROM inventory
-        WHERE user_id=? AND item LIKE 'جعبه%'
-        AND amount>0 ORDER BY id LIMIT 1
-    """, (uid,)).fetchone()
-
-    if not row:
-        con.close()
-        await message.reply_text("جعبه‌ای نداری.")
+        await update.message.reply_text("موجودی کافی نیست.")
         return
 
-    con.execute(
-        "UPDATE inventory SET amount=amount-1 WHERE id=?",
-        (row["id"],)
+    cur.execute(
+        "UPDATE squads SET treasury=treasury+? WHERE id=?",
+        (amount, squad["id"])
     )
-
-    prizes = [
-        ("GP", 100, 50),
-        ("GP", 250, 30),
-        ("GP", 500, 15),
-        ("نشان ستاره", 1, 5),
-    ]
-    names, weights = [], []
-    for name, amount, weight in prizes:
-        names.append((name, amount))
-        weights.append(weight)
-
-    prize = random.choices(names, weights=weights, k=1)[0]
-
-    if prize[0] == "GP":
-        con.execute(
-            "UPDATE users SET coins=coins+? WHERE id=?",
-            (prize[1], uid)
-        )
-    else:
-        con.execute(
-            "INSERT INTO inventory(user_id,item,amount) VALUES(?,?,1)",
-            (uid, prize[0])
-        )
 
     con.commit()
     con.close()
 
-    await message.reply_text(
-        f"🎁 جعبه باز شد!\nجایزه: {prize[0]} × {prize[1]}"
+    await update.message.reply_text(
+        f"🏦 {amount} GP به خزانه تیم واریز شد."
     )
 
 
-async def redeem_code(message, uid, code):
-    code = code.upper()
-    con = db()
+# ================= FANTASY BOSS =================
 
-    try:
-        con.execute("BEGIN IMMEDIATE")
-        row = con.execute(
-            "SELECT * FROM codes WHERE code=?", (code,)
-        ).fetchone()
-
-        if not row or row["uses"] >= row["max_uses"]:
-            con.rollback()
-            await message.reply_text("کد نامعتبر یا تمام‌شده است.")
-            return
-
-        used = con.execute(
-            "SELECT 1 FROM code_users WHERE code=? AND user_id=?",
-            (code, uid)
-        ).fetchone()
-
-        if used:
-            con.rollback()
-            await message.reply_text("قبلاً از این کد استفاده کردی.")
-            return
-
-        if row["reward_type"] == "GP":
-            con.execute(
-                "UPDATE users SET coins=coins+? WHERE id=?",
-                (row["amount"], uid)
-            )
-        elif row["reward_type"] == "GEM":
-            con.execute(
-                "UPDATE users SET gems=gems+? WHERE id=?",
-                (row["amount"], uid)
-            )
-        else:
-            con.execute(
-                "INSERT INTO inventory(user_id,item,amount) VALUES(?,?,?)",
-                (uid, row["reward_type"], row["amount"])
-            )
-
-        con.execute(
-            "INSERT INTO code_users(code,user_id) VALUES(?,?)",
-            (code, uid)
+async def boss_start(update, context, args):
+    if update.effective_chat.type == ChatType.PRIVATE:
+        await update.message.reply_text(
+            "این قابلیت فقط در گروه فعال است."
         )
-        con.execute(
-            "UPDATE codes SET uses=uses+1 WHERE code=?", (code,)
-        )
-        con.commit()
-    finally:
-        con.close()
-
-    await message.reply_text("🎉 کد هدیه با موفقیت فعال شد!")
-
-
-# =====================================================
-# ADMIN
-# =====================================================
-
-async def admin_panel(message, uid):
-    if not is_owner(uid):
-        await message.reply_text("⛔ دسترسی ندارید.")
         return
 
-    con = db()
-    users = con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    coins = con.execute("SELECT SUM(coins) FROM users").fetchone()[0] or 0
-    gems = con.execute("SELECT SUM(gems) FROM users").fetchone()[0] or 0
+    con = connect()
+
+    con.execute("""
+        INSERT OR REPLACE INTO boss(chat,hp,max_hp,reward)
+        VALUES(?,1000,1000,1000)
+    """, (update.effective_chat.id,))
+
+    con.execute(
+        "DELETE FROM boss_damage WHERE chat=?",
+        (update.effective_chat.id,)
+    )
+
+    con.commit()
     con.close()
 
-    await message.reply_text(
-        "👑 CAT ADMIN\n\n"
-        f"👥 کاربران: {users}\n"
-        f"🪙 GP کل: {coins}\n"
-        f"💎 جم کل: {gems}\n\n"
-        "دستورات:\n"
-        "ادمین سکه ID AMOUNT\n"
-        "ادمین جم ID AMOUNT\n"
-        "ادمین پوینت ID AMOUNT\n"
-        "ادمین کد CODE GP AMOUNT USES"
+    await update.message.reply_text(
+        "🐉 باس افسانه‌ای ظاهر شد!\n"
+        "اعضا می‌تونن با دستور پیو ضربه در چالش شرکت کنن."
     )
 
 
-async def admin_command(message, uid, args):
-    if not is_owner(uid):
+async def boss_hit(update, context):
+    chat = update.effective_chat.id
+    uid = update.effective_user.id
+
+    con = connect()
+    cur = con.cursor()
+
+    boss = cur.execute(
+        "SELECT * FROM boss WHERE chat=?",
+        (chat,)
+    ).fetchone()
+
+    if not boss:
+        con.close()
+        await update.message.reply_text("باسی فعال نیست.")
         return
 
-    if len(args) < 1:
-        await admin_panel(message, uid)
+    if boss["hp"] <= 0:
+        con.close()
+        await update.message.reply_text("این باس شکست خورده.")
+        return
+
+    damage = random.randint(20, 70)
+    hp = max(0, boss["hp"] - damage)
+
+    cur.execute(
+        "UPDATE boss SET hp=? WHERE chat=?",
+        (hp, chat)
+    )
+
+    cur.execute("""
+        INSERT INTO boss_damage(chat,uid,damage)
+        VALUES(?,?,?)
+        ON CONFLICT(chat,uid)
+        DO UPDATE SET damage=damage+excluded.damage
+    """, (chat, uid, damage))
+
+    con.commit()
+    con.close()
+
+    if hp == 0:
+        change(uid, "gp", boss["reward"])
+        await update.message.reply_text(
+            f"🏆 باس شکست خورد!\n"
+            f"آخرین شرکت‌کننده 1000 GP دریافت کرد."
+        )
+    else:
+        await update.message.reply_text(
+            f"✨ مشارکت ثبت شد!\n"
+            f"امتیاز چالش: {damage}\n"
+            f"❤️ انرژی باقی‌مانده باس: {hp}/{boss['max_hp']}"
+        )
+
+
+# ================= ADMIN =================
+
+async def admin(update, context, args):
+    uid = update.effective_user.id
+
+    if not is_admin(uid):
+        await update.message.reply_text("⛔ دسترسی مالک لازم است.")
+        return
+
+    if not args:
+        await update.message.reply_text(
+            "پنل مالک CAT\n\n"
+            "پیو ادمین موجودی USER_ID AMOUNT\n"
+            "پیو ادمین جم USER_ID AMOUNT\n"
+            "پیو ادمین امتیاز USER_ID AMOUNT\n"
+            "پیو ادمین بن USER_ID\n"
+            "پیو ادمین آنبن USER_ID\n"
+            "پیو ادمین کد CODE AMOUNT USES"
+        )
         return
 
     action = args[0]
 
-    try:
-        if action in ("سکه", "جم", "پوینت") and len(args) == 3:
-            target, amount = int(args[1]), int(args[2])
-            if amount <= 0 or not get_user(target):
-                raise ValueError
+    if action in ("موجودی", "جم", "امتیاز"):
+        if len(args) < 3 or not args[1].isdigit() or not args[2].isdigit():
+            await update.message.reply_text("فرمت دستور اشتباه است.")
+            return
 
-            if action == "سکه":
-                add_coins(target, amount)
-            elif action == "جم":
-                add_gems(target, amount)
-            else:
-                add_points(target, amount)
+        target = int(args[1])
+        amount = int(args[2])
 
-            await message.reply_text("✅ انجام شد.")
+        register(target, "کاربر")
 
-        elif action == "کد" and len(args) == 5:
-            code = args[1].upper()
-            kind = args[2].upper()
-            amount = int(args[3])
-            uses = int(args[4])
+        field = {
+            "موجودی": "gp",
+            "جم": "gems",
+            "امتیاز": "points"
+        }[action]
 
-            if kind not in ("GP", "GEM") or amount <= 0 or uses <= 0:
-                raise ValueError
+        if not change(target, field, amount):
+            await update.message.reply_text("تغییر موجودی انجام نشد.")
+            return
 
-            con = db()
-            con.execute("""
-                INSERT INTO codes(code,reward_type,amount,max_uses)
-                VALUES(?,?,?,?)
-            """, (code, kind, amount, uses))
-            con.commit()
-            con.close()
-
-            await message.reply_text(f"🎟 کد {code} ساخته شد.")
-
-        else:
-            await message.reply_text("فرمت دستور نامعتبر است.")
-
-    except (ValueError, sqlite3.IntegrityError):
-        await message.reply_text("❌ اطلاعات نامعتبر یا کد تکراری است.")
-
-
-# =====================================================
-# TEXT COMMAND ROUTER
-# =====================================================
-
-async def route(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    message = update.effective_message
-    user = update.effective_user
-
-    if not message or not user or user.is_bot:
+        await update.message.reply_text("✅ تغییر انجام شد.")
         return
 
-    register(user)
-
-    if banned(user.id):
-        return
-
-    text = (message.text or "").strip()
-    if not text:
-        return
-
-    # Accept both /commands and Persian CAT commands.
-    text = text.replace("پیو ", "کت ", 1) if text.startswith("پیو ") else text
-    text = text.replace("کیو", "کت", 1) if text.startswith("کیو") else text
-
-    parts = text.split()
-    cmd = parts[0].lower()
-    args = parts[1:]
-
-    if cmd.startswith("/"):
-        cmd = cmd[1:].split("@")[0]
-
-    uid = user.id
-
-    if cmd in ("من", "profile", "پروفایل"):
-        await show_profile(message, uid)
-
-    elif cmd in ("wallet", "کیف", "کیفپول"):
-        await show_wallet(message, uid)
-
-    elif cmd in ("shop", "شاپ", "فروشگاه", "گیفت", "گیفتها"):
-        text_out = "🎁 فروشگاه گیفت CAT\n\n"
-        for key, (name, price, points) in GIFTS.items():
-            text_out += (
-                f"{name}\n"
-                f"قیمت: {price} GP | امتیاز گیرنده: {points}\n"
-                f"ارسال: ریپلای + کت {key}\n\n"
-            )
-        text_out += "برای خرید و ارسال باید روی پیام گیرنده ریپلای کنی."
-        await message.reply_text(text_out)
-
-    elif cmd == "cat":
-        await send_gift(update, context, args)
-
-    elif cmd in ("چکاین", "چک‌این", "daily"):
-        await checkin(message, uid)
-
-    elif cmd in ("تسک", "مأموریت", "ماموریت"):
-        await show_tasks(message, uid)
-
-    elif cmd in ("دریافت",) and args and args[0] == "تسک":
-        await claim_task(message, uid)
-
-    elif cmd in ("برترین", "top"):
-        con = db()
-        rows = con.execute(
-            "SELECT name,points FROM users ORDER BY points DESC LIMIT 10"
-        ).fetchall()
+    if action == "بن" and len(args) > 1 and args[1].isdigit():
+        target = int(args[1])
+        con = connect()
+        con.execute(
+            "UPDATE users SET banned=1 WHERE uid=?",
+            (target,)
+        )
+        con.commit()
         con.close()
-        out = "🏆 برترین کاربران\n\n"
-        for i, r in enumerate(rows, 1):
-            out += f"{i}. {r['name']} — {r['points']} پوینت\n"
-        await message.reply_text(out)
+        await update.message.reply_text("⛔ کاربر مسدود شد.")
+        return
 
-    elif cmd in ("لیگ", "league"):
-        await show_league(message, uid)
+    if action == "آنبن" and len(args) > 1 and args[1].isdigit():
+        target = int(args[1])
+        con = connect()
+        con.execute(
+            "UPDATE users SET banned=0 WHERE uid=?",
+            (target,)
+        )
+        con.commit()
+        con.close()
+        await update.message.reply_text("✅ مسدودیت برداشته شد.")
+        return
 
-    elif cmd in ("انبار", "inventory"):
-        await show_inventory(message, uid)
+    if action == "کد" and len(args) >= 4:
+        code = args[1].upper()
 
-    elif cmd == "جم":
-        await show_gems(message, uid)
-
-    elif cmd == "تبدیل" and args:
-        try:
-            await convert_gems(message, uid, int(args[0]))
-        except ValueError:
-            await message.reply_text("مثال: کت تبدیل 5")
-
-    elif cmd == "جعبه":
-        if args and args[0] == "خرید":
-            await buy_box(message, uid)
-        else:
-            await open_boxes(message, uid)
-
-    elif cmd == "کد" and args:
-        await redeem_code(message, uid, args[0])
-
-    elif cmd == "ساخت" and len(args) >= 2 and args[0] == "اسکواد":
-        await create_squad(message, uid, " ".join(args[1:]))
-
-    elif cmd == "اسکواد":
-        if args and args[0] == "دعوت":
-            await squad_invite(message, uid)
-        elif args and args[0] == "واریز":
-            try:
-                await squad_deposit(message, uid, int(args[1]))
-            except (ValueError, IndexError):
-                await message.reply_text("مثال: کت اسکواد واریز 100")
-        elif args and args[0] == "برداشت":
-            await squad_withdraw(message, uid)
-        else:
-            await squad_info(message, uid)
-
-    elif cmd == "استخراج":
-        await squad_mine(message, uid)
-
-    elif cmd == "جمعآوری":
-        await squad_collect(message, uid)
-
-    elif cmd == "باس":
-        if args and args[0] == "ساخت":
-            await boss_start(message)
-        else:
-            await boss_status(message)
-
-    elif cmd == "ضربه":
-        await boss_hit(message, uid)
-
-    elif cmd == "جادو":
-        await magic(message, " ".join(args) or "امروز چه خبر می‌شود؟")
-
-    elif cmd == "شیرخط":
-        await coinflip(message)
-
-    elif cmd == "تاس":
-        try:
-            sides = int(args[0]) if args else 6
-        except ValueError:
-            sides = 6
-        await dice(message, sides)
-
-    elif cmd == "انتخاب":
-        raw = " ".join(args)
-        choices = [x.strip() for x in raw.split(",")]
-        await choose(message, choices)
-
-    elif cmd == "کی":
-        await random_member(message, " ".join(args) or "چه کسی؟")
-
-    elif cmd == "نظرسنجی":
-        await make_poll(message, " ".join(args))
-
-    elif cmd == "نقلقول" or cmd == "نقل‌قول":
-        await quote(message)
-
-    elif cmd == "شیپ":
-        raw = " ".join(args).replace(" و ", " ")
-        await ship(message, raw.split())
-
-    elif cmd == "فونت":
-        await fonts(message, " ".join(args))
-
-    elif cmd == "دادن" and args:
-        if not message.reply_to_message:
-            await message.reply_text("برای انتقال GP روی پیام گیرنده ریپلای کن.")
+        if not args[2].isdigit() or not args[3].isdigit():
+            await update.message.reply_text("مقدارها باید عدد باشند.")
             return
 
-        target = message.reply_to_message.from_user
-        try:
-            amount = int(args[0])
-        except ValueError:
-            await message.reply_text("مقدار نامعتبر.")
+        amount = int(args[2])
+        uses = int(args[3])
+
+        if amount <= 0 or uses <= 0:
+            await update.message.reply_text("مقادیر باید مثبت باشند.")
             return
 
-        if amount <= 0 or target.id == uid:
-            await message.reply_text("مقدار یا گیرنده نامعتبر است.")
-            return
-
-        con = db()
+        con = connect()
         try:
-            con.execute("BEGIN IMMEDIATE")
-            sender = con.execute(
-                "SELECT coins FROM users WHERE id=?", (uid,)
-            ).fetchone()
-
-            if sender["coins"] < amount:
-                con.rollback()
-                await message.reply_text("سکه کافی نداری.")
-                return
-
-            register(target)
             con.execute(
-                "UPDATE users SET coins=coins-? WHERE id=?",
-                (amount, uid)
-            )
-            con.execute(
-                "UPDATE users SET coins=coins+? WHERE id=?",
-                (amount, target.id)
+                "INSERT INTO codes(code,reward,uses) VALUES(?,?,?)",
+                (code, amount, uses)
             )
             con.commit()
+            await update.message.reply_text("🎁 کد ساخته شد.")
+        except sqlite3.IntegrityError:
+            await update.message.reply_text("این کد قبلاً وجود دارد.")
         finally:
             con.close()
+        return
 
-        await message.reply_text(f"✅ {amount} GP منتقل شد.")
+    await update.message.reply_text("دستور مالک ناشناخته است.")
 
-    elif cmd == "ادمین":
-        await admin_command(message, uid, args)
 
-    elif cmd == "راهنما":
-        await message.reply_text(
-            "🐱 راهنمای CAT BOT\n\n"
-            "کت من\nکت کیف\nکت شاپ\nکت چک‌این\n"
-            "کت تسک\nکت برترین\nکت لیگ\nکت انبار\n"
-            "کت جم\nکت تبدیل 5\nکت جعبه\n"
-            "کت ساخت اسکواد نام\nکت اسکواد\n"
-            "کت استخراج\nکت باس ساخت\nکت باس\nکت ضربه\n"
-            "کت جادو سوال\nکت شیرخط\nکت تاس 20\n"
-            "کت انتخاب گزینه۱,گزینه۲\nکت کی سوال\n"
-            "کت نظرسنجی سوال | گزینه۱ | گزینه۲\n"
-            "کت نقل‌قول (با ریپلای)\nکت شیپ اسم۱ و اسم۲\n"
-            "کت فونت متن\nکت دادن 100 (با ریپلای)\n"
-            "کت کد CODE\n"
+# ================= REDEEM =================
+
+async def redeem(update, context, args):
+    if not args:
+        await update.message.reply_text("مثال: پیو کد CAT2026")
+        return
+
+    uid = update.effective_user.id
+    code = args[0].upper()
+
+    con = connect()
+    cur = con.cursor()
+
+    row = cur.execute(
+        "SELECT * FROM codes WHERE code=? AND uses>0",
+        (code,)
+    ).fetchone()
+
+    if not row:
+        con.close()
+        await update.message.reply_text("کد نامعتبر یا تمام شده است.")
+        return
+
+    try:
+        cur.execute(
+            "INSERT INTO code_users(code,uid) VALUES(?,?)",
+            (code, uid)
         )
+    except sqlite3.IntegrityError:
+        con.close()
+        await update.message.reply_text("قبلاً از این کد استفاده کردی.")
+        return
+
+    cur.execute(
+        "UPDATE codes SET uses=uses-1 WHERE code=? AND uses>0",
+        (code,)
+    )
+
+    cur.execute(
+        "UPDATE users SET gp=gp+? WHERE uid=?",
+        (row["reward"], uid)
+    )
+
+    con.commit()
+    con.close()
+
+    await update.message.reply_text(
+        f"🎉 کد پذیرفته شد!\n"
+        f"🪙 {row['reward']} GP دریافت کردی."
+    )
 
 
-# =====================================================
-# CALLBACKS
-# =====================================================
+# ================= POLLS =================
 
-async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def create_poll(update, context, args):
+    if len(args) < 3:
+        await update.message.reply_text(
+            "مثال:\nپیو نظرسنجی بهترین بازی؟ | ماینکرافت | جی تی ای"
+        )
+        return
+
+    raw = " ".join(args)
+    parts = [x.strip() for x in raw.split("|")]
+
+    if len(parts) < 3 or len(parts) > 6:
+        await update.message.reply_text("بین 2 تا 5 گزینه وارد کن.")
+        return
+
+    con = connect()
+    cur = con.cursor()
+
+    cur.execute(
+        "INSERT INTO polls(creator,question,options) VALUES(?,?,?)",
+        (update.effective_user.id, parts[0], json.dumps(parts[1:], ensure_ascii=False))
+    )
+
+    pid = cur.lastrowid
+    con.commit()
+    con.close()
+
+    buttons = []
+
+    for i, option in enumerate(parts[1:]):
+        buttons.append([
+            InlineKeyboardButton(
+                option,
+                callback_data=f"vote:{pid}:{i}"
+            )
+        ])
+
+    await update.message.reply_text(
+        f"📊 {parts[0]}",
+        reply_markup=InlineKeyboardMarkup(buttons)
+    )
+
+
+async def handle_vote(query):
+    try:
+        _, poll_id, choice_id = query.data.split(":")
+        poll_id = int(poll_id)
+        choice_id = int(choice_id)
+    except Exception:
+        await query.answer("اطلاعات نامعتبر است.", show_alert=True)
+        return
+
+    con = connect()
+    cur = con.cursor()
+
+    poll = cur.execute(
+        "SELECT * FROM polls WHERE id=?",
+        (poll_id,)
+    ).fetchone()
+
+    if not poll:
+        con.close()
+        await query.answer("نظرسنجی پیدا نشد.")
+        return
+
+    options = json.loads(poll["options"])
+
+    if choice_id < 0 or choice_id >= len(options):
+        con.close()
+        await query.answer("گزینه نامعتبر است.")
+        return
+
+    try:
+        cur.execute(
+            "INSERT INTO votes(poll,uid,choice) VALUES(?,?,?)",
+            (poll_id, query.from_user.id, choice_id)
+        )
+    except sqlite3.IntegrityError:
+        con.close()
+        await query.answer("قبلاً رأی دادی.")
+        return
+
+    con.commit()
+    con.close()
+
+    await query.answer("رأی تو ثبت شد!")
+
+
+# ================= MESSAGE ROUTER =================
+
+async def route(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+
+    if not msg or not msg.text:
+        return
+
+    user = msg.from_user
+
+    if user.is_bot:
+        return
+
+    register(user.id, user.first_name)
+
+    db_user = get_user(user.id)
+
+    if db_user["banned"]:
+        return
+
+    # Update message task progress
+    today = datetime.now().date().isoformat()
+
+    con = connect()
+    con.execute("""
+        INSERT OR IGNORE INTO tasks(uid,day)
+        VALUES(?,?)
+    """, (user.id, today))
+
+    con.execute(
+        "UPDATE tasks SET progress=MIN(progress+1,20) WHERE uid=? AND day=?",
+        (user.id, today)
+    )
+
+    con.execute(
+        "UPDATE users SET messages=messages+1 WHERE uid=?",
+        (user.id,)
+    )
+
+    con.commit()
+    con.close()
+
+    text = msg.text.strip()
+
+    if not text.startswith(PREFIX):
+        return
+
+    parts = text.split()
+    cmd = parts[1] if len(parts) > 1 else ""
+    args = parts[2:]
+
+    if cmd in ("راهنما", "help"):
+        await msg.reply_text(
+            "🐱 راهنمای CAT BOT\n\n"
+            "پیو پروفایل\n"
+            "پیو موجودی\n"
+            "پیو کیف\n"
+            "پیو روزانه\n"
+            "پیو فروشگاه\n"
+            "پیو خرید box\n"
+            "پیو بازکردن box\n"
+            "پیو رتبه\n"
+            "پیو ماموریت\n"
+            "پیو جایزه ماموریت\n"
+            "پیو هدیه cat (با ریپلای)\n"
+            "پیو سکه\n"
+            "پیو تاس\n"
+            "پیو فال\n"
+            "پیو انتخاب گزینه1 گزینه2\n"
+            "پیو شیپ (با ریپلای)\n"
+            "پیو ساخت تیم NAME\n"
+            "پیو تیم‌ها\n"
+            "پیو عضویت ID\n"
+            "پیو اطلاعات تیم\n"
+            "پیو واریز AMOUNT\n"
+            "پیو باس\n"
+            "پیو ضربه\n"
+            "پیو کد CODE\n"
+            "پیو نظرسنجی QUESTION | OPTION1 | OPTION2"
+        )
+        return
+
+    if cmd == "پروفایل":
+        await msg.reply_text(await profile(update, context))
+    elif cmd in ("موجودی", "کیف پول"):
+        await msg.reply_text(await wallet(update, context))
+    elif cmd in ("روزانه", "دیلی"):
+        await daily(update, context)
+    elif cmd in ("فروشگاه", "شاپ"):
+        await shop(update, context)
+    elif cmd == "خرید":
+        await buy(update, context, args)
+    elif cmd in ("کیف", "اینونتوری"):
+        await inventory(update, context)
+    elif cmd in ("بازکردن", "بازکردن‌جعبه"):
+        await open_box(update, context, args)
+    elif cmd in ("هدیه", "گیفت"):
+        await gift(update, context, args)
+    elif cmd in ("رتبه", "رتبه‌بندی"):
+        await rank(update, context)
+    elif cmd in ("ماموریت", "تسک"):
+        await tasks(update, context)
+    elif cmd in ("جایزه", "جایزه‌ماموریت"):
+        await claim_task(update, context)
+    elif cmd in ("فال", "جادو"):
+        await magic(update, context, args)
+    elif cmd in ("سکه", "شیرخط"):
+        await coin(update, context)
+    elif cmd == "تاس":
+        await dice(update, context, args)
+    elif cmd == "انتخاب":
+        await choice(update, context, args)
+    elif cmd == "شیپ":
+        await ship(update, context)
+    elif cmd in ("ساخت", "ساخت‌تیم") and args and args[0] == "تیم":
+        await create_squad(update, context, args[1:])
+    elif cmd in ("تیم‌ها", "لیست‌تیم"):
+        await squad_list(update, context)
+    elif cmd in ("عضویت", "join"):
+        await squad_join(update, context, args)
+    elif cmd in ("تیم", "اطلاعات‌تیم"):
+        await squad_info(update, context)
+    elif cmd == "واریز":
+        await squad_deposit(update, context, args)
+    elif cmd == "باس":
+        await boss_start(update, context, args)
+    elif cmd == "ضربه":
+        await boss_hit(update, context)
+    elif cmd == "ادمین":
+        await admin(update, context, args)
+    elif cmd == "کد":
+        await redeem(update, context, args)
+    elif cmd in ("نظرسنجی", "پول"):
+        await create_poll(update, context, args)
+    elif cmd == "تبدیل":
+        await msg.reply_text("قابلیت تبدیل ارز در نسخه بعدی اضافه می‌شود.")
+    else:
+        await msg.reply_text("❓ دستور ناشناخته است. پیو راهنما")
+
+
+# ================= CALLBACKS =================
+
+async def callbacks(update, context):
     query = update.callback_query
     await query.answer()
 
-    uid = query.from_user.id
-    register(query.from_user)
-
-    if banned(uid):
-        await query.edit_message_text("🚫 دسترسی ندارید.")
+    if query.data.startswith("vote:"):
+        await handle_vote(query)
         return
 
-    data = query.data
+    uid = query.from_user.id
+    register(uid, query.from_user.first_name)
 
-    if data == "profile":
-        u = get_user(uid)
-        await query.edit_message_text(
-            f"👤 {u['name']}\n"
-            f"🪙 GP: {u['coins']}\n"
-            f"💎 جم: {u['gems']}\n"
-            f"⭐ پوینت: {u['points']}\n"
-            f"🏅 سطح: {u['level']}",
-            reply_markup=menu()
+    if query.data == "profile":
+        await query.message.reply_text(await profile(update, context, uid))
+
+    elif query.data == "wallet":
+        await query.message.reply_text(await wallet(update, context, uid))
+
+    elif query.data == "gifts":
+        text = "🎁 هدیه‌ها\n\n"
+        for key, item in GIFT_ITEMS.items():
+            text += f"{key}: {item[0]} - {item[1]} GP\n"
+        await query.message.reply_text(text)
+
+    elif query.data == "shop":
+        text = "🛒 فروشگاه\n\n"
+        for key, item in SHOP.items():
+            text += f"{item[0]}: {item[1]} GP\n"
+        await query.message.reply_text(text)
+
+    elif query.data == "games":
+        await query.message.reply_text(
+            "🎮 بازی‌ها:\n"
+            "پیو سکه\nپیو تاس\nپیو فال\nپیو انتخاب A B"
         )
 
-    elif data == "wallet":
-        u = get_user(uid)
-        await query.edit_message_text(
-            f"💰 GP: {u['coins']}\n💎 جم: {u['gems']}",
-            reply_markup=menu()
-        )
+    elif query.data == "rank":
+        await rank(update, context)
 
-    elif data == "gifts" or data == "shop":
-        text = "🎁 فروشگاه CAT\n\n"
-        for _, (name, price, points) in GIFTS.items():
-            text += f"{name} — {price} GP — {points} پوینت\n"
-        await query.edit_message_text(text, reply_markup=menu())
+    elif query.data == "teams":
+        await squad_list(update, context)
 
-    elif data == "progress":
-        u = get_user(uid)
-        await query.edit_message_text(
-            f"📈 پیشرفت\nسطح: {u['level']}\nXP: {u['xp']}\nاستریک: {u['streak']}",
-            reply_markup=menu()
-        )
-
-    elif data == "league":
-        await show_league(query.message, uid)
-
-    elif data == "inventory":
-        await show_inventory(query.message, uid)
-
-    elif data == "squad":
-        await squad_info(query.message, uid)
-
-    elif data == "boxes":
-        await open_boxes(query.message, uid)
-
-    elif data == "help":
-        await query.edit_message_text(
-            "برای دیدن دستورات بنویس: کت راهنما",
-            reply_markup=menu()
-        )
-
-    elif data.startswith("join:"):
-        _, sid, target = data.split(":")
-        sid, target = int(sid), int(target)
-
-        if target != uid:
-            await query.answer("این دعوت برای شما نیست.", show_alert=True)
-            return
-
-        if get_squad(uid):
-            await query.edit_message_text("قبلاً عضو اسکواد هستی.")
-            return
-
-        con = db()
-        try:
-            con.execute(
-                "INSERT INTO squad_members(squad_id,user_id,role,joined) VALUES(?,?,?,?)",
-                (sid, uid, "عضو", datetime.now().isoformat())
-            )
-            con.commit()
-            await query.edit_message_text("🎉 به اسکواد پیوستی!")
-        except sqlite3.IntegrityError:
-            await query.edit_message_text("دعوت نامعتبر است یا قبلاً عضو شده‌ای.")
-        finally:
-            con.close()
+    elif query.data == "tasks":
+        await tasks(update, context)
 
 
-# =====================================================
-# ERROR HANDLER
-# =====================================================
+# ================= ERROR HANDLER =================
 
 async def error_handler(update, context):
-    log.exception("Unhandled bot error", exc_info=context.error)
+    log.exception("Bot error:", exc_info=context.error)
 
 
-# =====================================================
-# MAIN
-# =====================================================
+# ================= MAIN =================
 
 def main():
     if not TOKEN:
@@ -1764,12 +1442,14 @@ def main():
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(callbacks))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, route))
-    app.add_handler(MessageHandler(filters.COMMAND, route))
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, route)
+    )
+
     app.add_error_handler(error_handler)
 
-    print("🐱 CAT BOT started successfully!")
-    app.run_polling()
+    log.info("CAT BOT is running...")
+    app.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
