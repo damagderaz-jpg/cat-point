@@ -1,4 +1,3 @@
-
 import os
 import asyncio
 import re
@@ -40,6 +39,9 @@ RECENT_TEXTS = defaultdict(deque)
 JOIN_TIMES = defaultdict(deque)
 CAPTCHA_PENDING = {}
 ACTIVE_MUTES = {}
+
+# نگهداری پیام‌هایی که بات در گروه دریافت کرده است
+RECENT_MESSAGES = defaultdict(lambda: deque(maxlen=500))
 
 DEFAULT_SETTINGS = {
     "antispam": 1,
@@ -187,6 +189,17 @@ async def bot_can_restrict(chat_id, context):
         return False
 
 
+async def bot_can_delete(chat_id, context):
+    try:
+        me = await context.bot.get_chat_member(chat_id, context.bot.id)
+        return (
+            is_admin_member(me)
+            and getattr(me, "can_delete_messages", False)
+        )
+    except Exception:
+        return False
+
+
 def write_guard_log(chat_id, user_id, action, details=""):
     with db() as c:
         c.execute(
@@ -304,10 +317,165 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🔇 مدیریت اعضا:\n"
         "/mute مدت - سکوت کاربر با ریپلای\n"
         "/unmute - رفع سکوت با ریپلای\n\n"
+        "🗑 حذف پیام:\n"
+        "/del - حذف پیام ریپلای‌شده\n"
+        "/del 10 - حذف ۱۰ پیام اخیر ثبت‌شده\n"
+        "/del 50 - حذف ۵۰ پیام اخیر ثبت‌شده\n"
+        "حداکثر حذف در هر دستور: ۱۰۰ پیام\n\n"
         "مثال:\n"
         "روی پیام کاربر ریپلای کن و بزن:\n"
         "/mute 10\n"
         "یعنی ۱۰ دقیقه سکوت."
+    )
+
+
+# ============================================================
+# DELETE MESSAGES
+# ============================================================
+
+async def del_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    message = update.effective_message
+    user = update.effective_user
+
+    if not chat or chat.type not in (
+        ChatType.GROUP, ChatType.SUPERGROUP
+    ):
+        await message.reply_text("❌ این دستور فقط داخل گروه کار می‌کند.")
+        return
+
+    if not await user_is_admin(update, context):
+        await message.reply_text("⛔ فقط مدیرهای گروه اجازه حذف پیام دارند.")
+        return
+
+    if not await bot_can_delete(chat.id, context):
+        await message.reply_text(
+            "❌ بات باید ادمین باشد و دسترسی حذف پیام‌ها را داشته باشد."
+        )
+        return
+
+    # حالت ریپلای: حذف پیام انتخاب‌شده
+    if message.reply_to_message:
+        target_message_id = message.reply_to_message.message_id
+
+        try:
+            await context.bot.delete_message(
+                chat_id=chat.id,
+                message_id=target_message_id
+            )
+
+            try:
+                await message.delete()
+            except Exception:
+                pass
+
+            write_guard_log(
+                chat.id,
+                user.id,
+                "delete_message",
+                f"حذف پیام {target_message_id}"
+            )
+
+            await context.bot.send_message(
+                chat.id,
+                "🗑 پیام موردنظر حذف شد."
+            )
+
+        except Exception as e:
+            log.warning("Delete replied message failed: %s", e)
+            await message.reply_text(
+                "❌ نتونستم پیام رو حذف کنم. ممکنه پیام قدیمی یا غیرقابل‌حذف باشه."
+            )
+
+        return
+
+    # حالت حذف تعداد مشخص
+    if not context.args:
+        await message.reply_text(
+            "🗑 روش استفاده:\n"
+            "روی پیام ریپلای کن و /del بزن.\n"
+            "یا تعداد وارد کن:\n"
+            "/del 10\n"
+            "/del 50\n"
+            "/del 100"
+        )
+        return
+
+    try:
+        amount = int(context.args[0])
+    except ValueError:
+        await message.reply_text("❌ تعداد باید عدد باشد.")
+        return
+
+    if amount < 1 or amount > 100:
+        await message.reply_text(
+            "❌ تعداد باید بین ۱ تا ۱۰۰ باشد."
+        )
+        return
+
+    message_ids = list(RECENT_MESSAGES[chat.id])
+
+    # حذف پیام فرمان از فهرست هدف
+    message_ids = [
+        mid for mid in message_ids
+        if mid != message.message_id
+    ]
+
+    selected_ids = message_ids[-amount:]
+
+    if not selected_ids:
+        await message.reply_text(
+            "⚠️ هنوز پیامی برای حذف ثبت نشده است."
+        )
+        return
+
+    deleted = 0
+    failed = 0
+
+    # حذف از جدیدترین به قدیمی‌ترین
+    for message_id in reversed(selected_ids):
+        try:
+            await context.bot.delete_message(
+                chat_id=chat.id,
+                message_id=message_id
+            )
+            deleted += 1
+        except Exception as e:
+            failed += 1
+            log.info(
+                "Could not delete message %s: %s",
+                message_id,
+                e
+            )
+
+    # حذف فرمان مدیر
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+    # پاک‌کردن شناسه‌های پردازش‌شده از فهرست حافظه
+    deleted_set = set(selected_ids)
+    RECENT_MESSAGES[chat.id] = deque(
+        (
+            mid for mid in RECENT_MESSAGES[chat.id]
+            if mid not in deleted_set
+        ),
+        maxlen=500
+    )
+
+    write_guard_log(
+        chat.id,
+        user.id,
+        "bulk_delete",
+        f"درخواست {amount} پیام | حذف موفق {deleted} | ناموفق {failed}"
+    )
+
+    await context.bot.send_message(
+        chat.id,
+        f"🗑 عملیات حذف انجام شد.\n"
+        f"✅ حذف موفق: {deleted}\n"
+        f"❌ حذف ناموفق: {failed}"
     )
 
 
@@ -523,11 +691,12 @@ async def find_target(update, context):
     if context.args:
         try:
             target_id = int(context.args[0])
-            return await context.bot.get_chat_member(
+            member = await context.bot.get_chat_member(
                 update.effective_chat.id,
                 target_id
-            ).user
-        except (ValueError, Exception):
+            )
+            return member.user
+        except Exception:
             return None
 
     return None
@@ -622,9 +791,6 @@ async def mute_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # Duration: default 10 minutes.
-    # Reply format: /mute 10
-    # ID format: /mute USER_ID 10
     duration = 10
 
     try:
@@ -1006,6 +1172,9 @@ async def guard_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP)
     ):
         return
+
+    # ثبت پیام برای قابلیت /del
+    RECENT_MESSAGES[chat.id].append(message.message_id)
 
     if message.new_chat_members:
         for member in message.new_chat_members:
@@ -1733,6 +1902,9 @@ def main():
     app.add_handler(CommandHandler("raid", raid_cmd))
     app.add_handler(CommandHandler("trust", trust_cmd))
     app.add_handler(CommandHandler("untrust", untrust_cmd))
+
+    # دستور حذف پیام
+    app.add_handler(CommandHandler("del", del_cmd))
 
     # Specific callbacks before general menu callbacks.
     app.add_handler(
