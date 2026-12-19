@@ -840,3 +840,41 @@ def main():
 
 if __name__ == "__main__":
     main()
+async def addcoins(update, context):
+    if update.effective_user.id != OWNER_ID:
+        return
+
+    if len(context.args) != 2:
+        await update.message.reply_text(
+            "فرمت:\n/addcoins USER_ID AMOUNT"
+        )
+        return
+
+    try:
+        uid = int(context.args[0])
+        amount = int(context.args[1])
+
+        if amount <= 0 or amount > 100000000:
+            raise ValueError
+
+        target = db.execute(
+            "SELECT uid FROM users WHERE uid=?", (uid,)
+        ).fetchone()
+
+        if not target:
+            await update.message.reply_text("کاربر پیدا نشد.")
+            return
+
+        sql(
+            "UPDATE users SET coins=coins+? WHERE uid=?",
+            (amount, uid)
+        )
+
+        await update.message.reply_text(
+            f"✅ {amount} سکه به کاربر {uid} اضافه شد."
+        )
+
+    except ValueError:
+        await update.message.reply_text(
+            "اطلاعات نامعتبر است."
+        )
